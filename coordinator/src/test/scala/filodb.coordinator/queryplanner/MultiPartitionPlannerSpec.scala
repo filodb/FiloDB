@@ -2778,6 +2778,71 @@ class MultiPartitionPlannerSpec extends AnyFunSpec with Matchers with PlanValida
       }
     }
 
+    def v2Planner(assignments: List[PartitionAssignmentTrait]): MultiPartitionPlanner = {
+      val provider = new PartitionLocationProvider {
+        override def getPartitions(routingKey: Map[String, String], timeRange: TimeRange): List[PartitionAssignment] =
+          throw new UnsupportedOperationException("V2 assignments expected")
+        override def getPartitionsTrait(routingKey: Map[String, String],
+                                        timeRange: TimeRange): List[PartitionAssignmentTrait] =
+          if (routingKey.equals(Map("job" -> "app")))
+            assignments.filter(p => p.timeRange.startMs <= timeRange.endMs && p.timeRange.endMs >= timeRange.startMs)
+          else Nil
+        override def getMetadataPartitions(nonMetricShardKeyFilters: Seq[ColumnFilter],
+                                           timeRange: TimeRange): List[PartitionAssignment] = Nil
+      }
+      new MultiPartitionPlanner(provider, localPlanner, "local", dataset,
+        queryConfig.copy(routingConfig = pushdownRoutingConfig), false)
+    }
+
+    def childRange(plan: ExecPlan): (Long, Long) = plan match {
+      case r: PromQlRemoteExec => (remoteParams(r).startSecs, remoteParams(r).endSecs)
+      case other               => presenterRange(other).map(r => (r.startSecs, r.endSecs)).get
+    }
+
+    def childPartition(plan: ExecPlan): String = plan match {
+      case _: PromQlRemoteExec => "remote"
+      case _                   => "local"
+    }
+
+    it("should plan a partition only once when it appears in more than one V2 assignment") {
+      // Only the proportions change at 7000s; both assignments contain the same two partitions. Planning a child
+      // per assignment would count both partitions twice in the overlap [7000s, 7600s].
+      val assignments = List[PartitionAssignmentTrait](
+        PartitionAssignmentV2(Map(
+          "local" -> PartitionDetails("local", "local-url", None, 0.5f, "testWorkUnit"),
+          "remote" -> PartitionDetails("remote", "remote-url", None, 0.5f, "testWorkUnit")),
+          TimeRange(1000 * 1000L, 6999 * 1000L)),
+        PartitionAssignmentV2(Map(
+          "local" -> PartitionDetails("local", "local-url", None, 0.25f, "testWorkUnit"),
+          "remote" -> PartitionDetails("remote", "remote-url", None, 0.75f, "testWorkUnit")),
+          TimeRange(7000 * 1000L, 15000 * 1000L)))
+      val plan = materialize(v2Planner(assignments), """sum(rate(test{job="app"}[10m]))""", 1000, 100, 10000)
+
+      val stitch = plan.asInstanceOf[StitchRvsExec]
+      stitch.overlapMerge shouldEqual StitchOverlapMerge.Sum
+      stitch.children.map(childPartition).sorted shouldEqual Seq("local", "remote")
+      stitch.children.map(childRange).toSet shouldEqual Set((1000L, 10000L))
+      allPlans(plan).count(_.isInstanceOf[StitchRvsExec]) shouldEqual 1
+    }
+
+    it("should plan each partition over the hull of its V2 assignments when partitions are added") {
+      // remote holds all the data until 7000s, then the data is spread across local and remote
+      val assignments = List[PartitionAssignmentTrait](
+        PartitionAssignmentV2(Map(
+          "remote" -> PartitionDetails("remote", "remote-url", None, 1.0f, "testWorkUnit")),
+          TimeRange(1000 * 1000L, 6999 * 1000L)),
+        PartitionAssignmentV2(Map(
+          "local" -> PartitionDetails("local", "local-url", None, 0.5f, "testWorkUnit"),
+          "remote" -> PartitionDetails("remote", "remote-url", None, 0.5f, "testWorkUnit")),
+          TimeRange(7000 * 1000L, 15000 * 1000L)))
+      val plan = materialize(v2Planner(assignments), """sum(rate(test{job="app"}[10m]))""", 1000, 100, 10000)
+
+      val stitch = plan.asInstanceOf[StitchRvsExec]
+      stitch.overlapMerge shouldEqual StitchOverlapMerge.Sum
+      stitch.children.map(c => childPartition(c) -> childRange(c)).toMap shouldEqual
+        Map("remote" -> ((1000L, 10000L)), "local" -> ((7000L, 10000L)))
+    }
+
     it("should push down regardless of the raw export limit and with raw export disabled") {
       val query = """sum(rate(test{job="app"}[10m]))"""
       // A raw export limit smaller than the lookback does not affect the pushdown

@@ -10,6 +10,7 @@ import filodb.core.query._
 import filodb.memory.format.{vectors => bv, RowReader}
 import filodb.query._
 import filodb.query.Query.qLogger
+import filodb.query.exec.aggregator.RowAggregator
 
 /**
  * Decides what StitchRvsExec emits when more than one child has a non-NaN value for the same range vector key
@@ -43,14 +44,16 @@ object StitchRvsExec {
                               enableApproximatelyEqualCheck: Boolean,
                               toleranceNumDecimal: Int,
                               overlapMerge: StitchOverlapMerge,
-                              isHistogram: Boolean)
+                              isHistogram: Boolean,
+                              hasHistMaxMin: Boolean)
     extends RangeVectorCursor {
     private val weight = math.pow(10, toleranceNumDecimal)
     private val bVectors = vectors.map(_.buffered)
     val mins = new mutable.ArrayBuffer[BufferedIterator[RowReader]](2)
     val nanResult = new NaNRowReader(0)
     private val mergedResult = new TransientRow()
-    private val mergedHistResult = new TransientHistRow()
+    // Histogram schemas with max/min columns carry [timestamp, h, max, min]; the merged row must keep all columns
+    private val mergedHistResult = if (hasHistMaxMin) new TransientHistMaxMinRow() else new TransientHistRow()
     val tsIter: BufferedIterator[Long] = outputRange match {
       case Some(RvRange(startMs, 0, endMs)) =>
         if (startMs == endMs)
@@ -151,6 +154,8 @@ object StitchRvsExec {
 
     /**
      * Histogram version of mergeDoubles. Only Sum is supported; empty histograms are treated as "no data".
+     * If the schema has max/min columns, the merged max/min are the max/min of the present rows ignoring NaN,
+     * consistent with HistMaxMinSumAggregator.
      */
     private def mergeHistograms(timestamp: Long, rows: Iterable[RowReader]): RowReader = {
       val present = rows.filter(r => !r.getHistogram(1).isEmpty)
@@ -162,6 +167,18 @@ object StitchRvsExec {
           val acc = bv.MutableHistogram(present.head.getHistogram(1))
           present.tail.foreach(r => acc.addNoCorrection(r.getHistogram(1).asInstanceOf[bv.HistogramWithBuckets]))
           mergedHistResult.setValues(timestamp, acc)
+          mergedHistResult match {
+            case mm: TransientHistMaxMinRow =>
+              var max = Double.NaN
+              var min = Double.NaN
+              present.foreach { r =>
+                max = QueryUtils.maxIgnoreNaN(max, r.getDouble(2))
+                min = QueryUtils.minIgnoreNaN(min, r.getDouble(3))
+              }
+              mm.max = max
+              mm.min = min
+            case _ =>
+          }
           mergedHistResult
         case other =>
           throw new IllegalArgumentException(s"StitchOverlapMerge $other is not supported for histograms")
@@ -180,9 +197,10 @@ object StitchRvsExec {
             enableApproximatelyEqualCheck: Boolean = false,
             toleranceNumDecimal: Int = 10,
             overlapMerge: StitchOverlapMerge = StitchOverlapMerge.NaNOnConflict,
-            isHistogram: Boolean = false): RangeVectorCursor = {
+            isHistogram: Boolean = false,
+            hasHistMaxMin: Boolean = false): RangeVectorCursor = {
     new RVCursorImpl(vectors, outputRange, enableApproximatelyEqualCheck, toleranceNumDecimal,
-      overlapMerge, isHistogram)
+      overlapMerge, isHistogram, hasHistMaxMin)
   }
 }
 
@@ -222,12 +240,13 @@ final case class StitchRvsExec(queryContext: QueryContext,
     val stitched = childResponses.map(_._1).toListL.map { results =>
       val srvs = results.flatMap(_.result)
       // Needed only to pick the right value accessor when overlapping values are merged
-      val isHistogram = results.find(_.resultSchema.columns.size > 1)
-        .exists(_.resultSchema.columns(1).colType == ColumnType.HistogramColumn)
+      val valueSchema = results.map(_.resultSchema).find(_.columns.size > 1)
+      val isHistogram = valueSchema.exists(_.columns(1).colType == ColumnType.HistogramColumn)
+      val hasHistMaxMin = valueSchema.exists(s => RowAggregator.isHistMaxMin(s.columns(1).colType, s))
       val groups = srvs.groupBy(_.key.labelValues)
       groups.mapValues { toMerge =>
         val rows = StitchRvsExec.merge(toMerge.map(_.rows()), outputRvRange,
-          enableApproximatelyEqualCheck, toleranceNumDecimal, overlapMerge, isHistogram)
+          enableApproximatelyEqualCheck, toleranceNumDecimal, overlapMerge, isHistogram, hasHistMaxMin)
         val key = toMerge.head.key
         IteratorBackedRangeVector(key, rows, outputRvRange)
       }.values

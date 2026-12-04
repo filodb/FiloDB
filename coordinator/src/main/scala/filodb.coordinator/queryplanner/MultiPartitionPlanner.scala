@@ -1356,7 +1356,9 @@ class MultiPartitionPlanner(val partitionLocationProvider: PartitionLocationProv
    *      For DELTA counters rate/increase is a plain sum over the window and the pushdown is exact. sum_over_time,
    *      count_over_time, max_over_time and min_over_time are exact as well.
    *   4. Counter resets across the split are not an issue since each partition computes its own portion.
-   *   5. Partition assignments are assumed to be sorted and time-disjoint, like the rest of this planner.
+   *   5. Partition assignments are assumed to be sorted and time-disjoint, like the rest of this planner. A
+   *      partition may appear in more than one assignment (e.g. PartitionAssignmentV2 with changing proportions); it
+   *      is planned only once, over the union of the instants of all its assignments, so it is never counted twice.
    *
    * Enabled with query.routing.enable-time-split-aggregate-pushdown, honoring the remote stitch disabled tenants.
    * When query.routing.time-split-aggregate-pushdown-tenants is non-empty, only those tenants get the pushdown.
@@ -1383,10 +1385,72 @@ class MultiPartitionPlanner(val partitionLocationProvider: PartitionLocationProv
   }
 
   /**
+   * Computes, for every distinct partition across the assignments, the hull [fromMs, toMs] of the instants (before
+   * snapping to the step grid) for which that partition needs to evaluate the pushed down plan.
+   *
+   * Example: sum(rate(foo[10m])) over [1000s, 10000s], lookback L = 600s, uncertainty U = 60s, no offset.
+   * Only the V2 proportions change at 7000s, so both assignments contain the same two partitions:
+   * {{{
+   *   A1 = {local: 0.5,  remote: 0.5}   data [1000s, 6999s]
+   *   A2 = {local: 0.25, remote: 0.75}  data [7000s, ...)
+   *
+   *   Instants per assignment (A1 ends at 6999 + L + U = 7659s, A2 starts at 7000 - U = 6940s):
+   *
+   *   time (s)   1000                         6940 7000    7659               10000
+   *               |                             |   |        |                  |
+   *   A1          [==================================================]
+   *   A2                                        [=======================================]
+   *                                             <-- overlap -->
+   *
+   *   One child per ASSIGNMENT (wrong): each child computes local + remote over all the data they hold, so in
+   *   the overlap both partitions are read twice and StitchRvsExec(Sum) doubles the result:
+   *
+   *   child(A1: local + remote)   [==================================================]
+   *   child(A2: local + remote)                 [=======================================]
+   *                                             ^^^^^^^^^^^^^^ 2x
+   *
+   *   One child per distinct PARTITION over the hull of its ranges (this method):
+   *
+   *   local    hull(A1, A2)       [=====================================================================]
+   *   remote   hull(A1, A2)       [=====================================================================]
+   * }}}
+   * Each sample lives in exactly one partition, so summing one child per distinct partition is exact. The same
+   * applies when a partition is added (A1 = {remote}, A2 = {local, remote} gives remote [1000s, 10000s] and local
+   * [6940s, 10000s]), or when it leaves and comes back (P1 -> P2 -> P1 gives P1 a single child spanning the gap;
+   * windows in the gap only see the P1 data that exists, so nothing is counted twice).
+   */
+  private def timeSplitPartitionHulls(partitions: Seq[PartitionAssignmentTrait],
+                                      queryStartMs: Long, queryEndMs: Long, lookbackMs: Long, offsetMs: Long,
+                                      uncertaintyMs: Long): Seq[(PartitionDetails, Long, Long)] = {
+    // A partition can appear in more than one assignment (e.g. PartitionAssignmentV2 where only the proportions
+    // change). Each child answers from all the data its partition holds in the window, not only from the time slice
+    // of one assignment, so emitting a child per assignment would count such a partition more than once wherever the
+    // widened ranges overlap. Instead, compute the widened instant range per (assignment, partition) and plan exactly
+    // one child per distinct partition spanning the hull of its ranges. Since every sample is ingested into exactly
+    // one partition, merging one child per distinct partition does not double count.
+    val partitionRanges = partitions.zipWithIndex.flatMap { case (assignment, i) =>
+      // Instants t whose window [t - offset - lookback, t - offset] can see data in [assignStart, assignEnd]
+      // are in [assignStart + offset, assignEnd + offset + lookback], extended by the uncertainty on both sides.
+      // The first and last assignments are open ended towards the query start and end respectively.
+      val fromMs = if (i == 0) queryStartMs
+                   else (assignment.timeRange.startMs + offsetMs - uncertaintyMs).max(queryStartMs)
+      val toMs = if (i == partitions.size - 1) queryEndMs
+                 else (assignment.timeRange.endMs.min(queryEndMs) + offsetMs + lookbackMs + uncertaintyMs)
+                        .min(queryEndMs)
+      assignment.proportionMap.values.toSeq.sortBy(_.partitionName).map(details => (details, fromMs, toMs))
+    }
+    // pick the min of the starts and max of the ends for each distinct partition across all assignments
+    partitionRanges.groupBy(_._1.partitionName).values.toSeq.map { ranges =>
+      (ranges.head._1, ranges.map(_._2).min, ranges.map(_._3).max)
+    }.sortBy { case (details, fromMs, _) => (fromMs, details.partitionName) }
+  }
+
+  /**
    * Materializes a plan eligible for time-split aggregate pushdown (see timeSplitAggregatePushdownMerge for the
-   * eligibility, assumptions and disclaimers). The entire plan is pushed down to every partition assignment for
-   * all the instants whose window (including offset) can see data of that assignment, extended by the period of
-   * uncertainty on both sides. Partial results are merged per timestamp using StitchRvsExec with the overlapMerge.
+   * eligibility, assumptions and disclaimers). The entire plan is pushed down to every distinct partition across the
+   * assignments for all the instants whose window (including offset) can see data of any assignment containing
+   * that partition, extended by the period of uncertainty on both sides. Partial results are merged per timestamp
+   * using StitchRvsExec with the overlapMerge.
    *
    * MultiPartitionReduceAggregateExec cannot be used to combine the partial results since the row aggregators
    * zip rows of the children positionally and expect the same time range from all children.
@@ -1406,15 +1470,9 @@ class MultiPartitionPlanner(val partitionLocationProvider: PartitionLocationProv
     logger.info(s"Time-split aggregate pushdown: overlapMerge=$overlapMerge, partitions=${partitions.size}, " +
       s"queryId=${qContext.queryId}, promQl=${qParams.promQl}")
 
-    val execPlans = partitions.zipWithIndex.flatMap { case (assignment, i) =>
-      // Instants t whose window [t - offset - lookback, t - offset] can see data in [assignStart, assignEnd]
-      // are in [assignStart + offset, assignEnd + offset + lookback], extended by the uncertainty on both sides.
-      // The first and last assignments are open ended towards the query start and end respectively.
-      val fromMs = if (i == 0) queryStartMs
-                   else (assignment.timeRange.startMs + offsetMs - uncertaintyMs).max(queryStartMs)
-      val toMs = if (i == partitions.size - 1) queryEndMs
-                 else (assignment.timeRange.endMs.min(queryEndMs) + offsetMs + lookbackMs + uncertaintyMs)
-                        .min(queryEndMs)
+    val partitionHulls = timeSplitPartitionHulls(partitions, queryStartMs, queryEndMs, lookbackMs, offsetMs,
+      uncertaintyMs)
+    val execPlans = partitionHulls.flatMap { case (details, fromMs, toMs) =>
       val rangeOpt = if (isInstantQuery) {
         if (fromMs <= queryStartMs && queryStartMs <= toMs) Some(TimeRange(queryStartMs, queryStartMs)) else None
       } else {
@@ -1423,7 +1481,8 @@ class MultiPartitionPlanner(val partitionLocationProvider: PartitionLocationProv
         val endOnGrid = queryStartMs + ((toMs - queryStartMs) / stepMs) * stepMs
         if (startOnGrid <= endOnGrid) Some(TimeRange(startOnGrid, endOnGrid)) else None
       }
-      rangeOpt.map(range => materializeForAssignment(logicalPlan, assignment, qContext, Some(range)))
+      rangeOpt.map(range => materializeForPartition(logicalPlan, details.partitionName, details.grpcEndPoint,
+        details.httpEndPoint, qContext, Some(range), details.workUnit))
     }
 
     val resPlan = if (execPlans.size == 1) {

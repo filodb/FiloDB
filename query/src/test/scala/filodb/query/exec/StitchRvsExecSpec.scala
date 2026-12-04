@@ -610,6 +610,40 @@ class StitchRvsExecSpec extends AnyFunSpec with Matchers with ScalaFutures {
       Seq((10L, h1), (20L, MutableHistogram(buckets, Array(11d, 22d, 33d))), (30L, h2)).toIterator)
   }
 
+  it("should sum overlapping histograms with max/min columns in compose when overlapMerge is Sum") {
+    val buckets = CustomBuckets(Array(1.0, 2.0, Double.PositiveInfinity))
+    val h1 = LongHistogram(buckets, Array(1L, 2L, 3L))
+    val h2 = LongHistogram(buckets, Array(10L, 20L, 30L))
+    def histMaxMinRv(data: Seq[(Long, HistogramWithBuckets, Double, Double)], range: RvRange): RangeVector =
+      new RangeVector {
+        override def key: RangeVectorKey = CustomRangeVectorKey.empty
+        override def rows(): RangeVectorCursor = new NoCloseCursor(data.iterator.map { case (t, h, max, min) =>
+          val row = new TransientHistMaxMinRow(max, min)
+          row.setValues(t, h)
+          row
+        })
+        override def outputRange: Option[RvRange] = Some(range)
+      }
+    val exec = StitchRvsExec(QueryContext(), InProcessPlanDispatcher(QueryConfig.unitTestingQueryConfig),
+      Some(RvRange(10, 10, 30)), Seq(UnsafeUtils.ZeroPointer.asInstanceOf[ExecPlan]),
+      overlapMerge = StitchOverlapMerge.Sum)
+    val rs = ResultSchema(List(ColumnInfo("timestamp", TimestampColumn), ColumnInfo("h", HistogramColumn),
+      ColumnInfo("max", DoubleColumn), ColumnInfo("min", DoubleColumn)), 1)
+    val res0 = QueryResult("id", rs,
+      Seq(histMaxMinRv(Seq((10L, h1, 3d, 0.5d), (20L, h1, 4d, 0.25d)), RvRange(10, 10, 20))))
+    val res1 = QueryResult("id", rs,
+      Seq(histMaxMinRv(Seq((20L, h2, 9d, Double.NaN), (30L, h2, 8d, 0.75d)), RvRange(20, 10, 30))))
+    val output = exec.compose(Observable.fromIterable(Seq(res0, res1).zipWithIndex), Task.eval(null),
+      QuerySession.makeForTestingOnly()).toListL.runToFuture.futureValue
+    output.size shouldEqual 1
+    val rows = output.head.rows().map(r =>
+      (r.getLong(0), r.getHistogram(1).asInstanceOf[HistogramWithBuckets], r.getDouble(2), r.getDouble(3))).toList
+    rows.map(_._1) shouldEqual Seq(10L, 20L, 30L)
+    compareIterHist(rows.map(r => (r._1, r._2)).toIterator,
+      Seq((10L, h1), (20L, MutableHistogram(buckets, Array(11d, 22d, 33d))), (30L, h2)).toIterator)
+    rows.map(r => (r._3, r._4)) shouldEqual Seq((3d, 0.5d), (9d, 0.25d), (8d, 0.75d))
+  }
+
   def mergeAndValidateHistogram(rvs: Seq[Seq[(Long, HistogramWithBuckets)]],
                                 expected: Seq[(Long, HistogramWithBuckets)],
                                 overlapMerge: StitchOverlapMerge = StitchOverlapMerge.NaNOnConflict): Unit = {
