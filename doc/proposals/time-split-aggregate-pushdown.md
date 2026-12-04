@@ -51,8 +51,11 @@ have different non-NaN values at the same timestamp.
 For each partition assignment `i` with data range `[s_i, e_i]`, instants `t` whose window
 `[t - o - L, t - o]` can see that data are `[s_i + o, e_i + o + L]`. We extend this by `U` on both sides, clamp it
 to the query range (the first and last assignments are open ended towards the query start/end), and snap it to the
-original query step grid so that results of all partitions line up. The **entire** aggregate is pushed down to each
-partition for its range. Each partition returns small, pre-aggregated results instead of raw series, and there is no
+original query step grid so that results of all partitions line up. A partition can appear in more than one
+assignment (for example `PartitionAssignmentV2` where only the proportions change), so the ranges are computed per
+(assignment, partition) and each **distinct** partition gets a single child over the hull of its ranges. Planning one
+child per assignment would count such a partition twice wherever the widened ranges overlap. The **entire**
+aggregate is pushed down to each partition for its range. Each partition returns small, pre-aggregated results instead of raw series, and there is no
 raw export limit.
 
 ## Worked Example: Delta Counter
@@ -253,6 +256,8 @@ the gateways' switch time are configured slightly differently.
    exactly across partitions. `sum_over_time`, `count_over_time`, `max_over_time` and `min_over_time` are exact too.
 4. **Counter resets** across the split aren't an issue, since each partition computes its own portion independently.
 5. **Partition assignments** are assumed to be sorted and time-disjoint, like the rest of `MultiPartitionPlanner`.
+   A partition may appear in more than one assignment; it is planned only once over the union of its instants, so
+   it is never counted twice (this relies on assumption 1).
 6. **Why not `MultiPartitionReduceAggregateExec`?** Its row aggregators (`RangeVectorAggregator.mapReduceInternal`)
    zip child rows by position and require all children to share the same time range. Here the children have
    different ranges, so the merge happens in `StitchRvsExec`, which merges by timestamp.
@@ -266,7 +271,9 @@ the gateways' switch time are configured slightly differently.
   than one child at the same timestamp are combined. NaN (or an empty histogram) is treated as "no data" from that
   child. If all values are NaN, the output is NaN.
 * Histogram results support `Sum` (via `MutableHistogram.addNoCorrection`). The value column type is taken from the
-  child result schemas in `compose`. `Max`/`Min` on histograms throw.
+  child result schemas in `compose`. `Max`/`Min` on histograms throw. For histogram schemas with `max`/`min` columns
+  the merged row is a `TransientHistMaxMinRow` whose max/min are the NaN-ignoring max/min of the children, consistent
+  with `HistMaxMinSumAggregator`.
 
 ### Protobuf (grpc module)
 
@@ -277,9 +284,9 @@ the gateways' switch time are configured slightly differently.
 ### `MultiPartitionPlanner` (coordinator module)
 
 * `materializeSplitLeafPlan` first checks `timeSplitAggregatePushdownMerge(plan)`. If the plan is eligible, it
-  delegates to `materializeTimeSplitAggregatePushdown`, which computes the overlapping per-assignment ranges,
-  materializes the full plan per assignment via `materializeForAssignment` (local planner or remote exec, and
-  proportional `PartitionAssignmentV2` handled as today), and wraps the children in
+  delegates to `materializeTimeSplitAggregatePushdown`, which computes the overlapping ranges per (assignment,
+  partition), takes the hull of the ranges per distinct partition, materializes the full plan once per distinct
+  partition via `materializeForPartition` (local planner or remote exec), and wraps the children in
   `StitchRvsExec(overlapMerge = ...)`.
 * The tenant check is split out of `supportRemoteRawExport` into `isRemoteStitchDisabledTenant`, so the new feature
   respects `disabled-remote-stitch-tenants` independently of `enable-remote-raw-exports`.
