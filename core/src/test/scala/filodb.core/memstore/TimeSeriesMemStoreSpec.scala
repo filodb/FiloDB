@@ -82,6 +82,27 @@ class TimeSeriesMemStoreSpec extends AnyFunSpec with Matchers with BeforeAndAfte
     partStrings shouldEqual expectedStrings
   }
 
+  it("should report ingestion lag based on the newest ingested container timestamp") {
+    val memStore = new TimeSeriesMemStore(config, new NullColumnStore, new NullColumnStore, new InMemoryMetaStore())
+    memStore.setup(dataset1.ref, schemas1, 0, TestData.storeConf, 1, TestData.downsampleConf)
+    val shard = memStore.getShardE(dataset1.ref, 0)
+
+    // nothing ingested yet
+    shard.ingestionLagMillis shouldEqual None
+
+    val tenMinutes = 10 * 60 * 1000L
+    val oldData = records(dataset1, multiSeriesData().take(10),
+                          ingestionTimeMillis = System.currentTimeMillis() - tenMinutes)
+    shard.createFlushTasks(oldData.records)
+    shard.ingestionLagMillis.get should be >= tenMinutes
+    shard.ingestionLagMillis.get should be < tenMinutes + 60000
+
+    // a fresh container brings the lag back down
+    val freshData = records(dataset1, multiSeriesData().take(10), ingestionTimeMillis = System.currentTimeMillis())
+    shard.createFlushTasks(freshData.records)
+    shard.ingestionLagMillis.get should be < 60000L
+  }
+
   it("should ingest into multiple series and query across partitions") {
     memStore.setup(dataset1.ref, schemas1, 1, TestData.storeConf, 1, TestData.downsampleConf)
     val data = records(dataset1, linearMultiSeries().take(20))   // 2 records per series x 10 series

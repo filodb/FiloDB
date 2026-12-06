@@ -515,9 +515,21 @@ class TimeSeriesShard(val ref: DatasetRef,
   private final val groupWatermark = Array.fill(numGroups)(Long.MinValue)
 
   /**
-    * Highest ingestion timestamp observed.
+    * Highest ingestion timestamp observed. This is the RecordContainer timestamp, which is stamped when the
+    * container is built upstream (gateway), so it reflects end-to-end ingestion freshness.
+    * Written by the ingestion thread; volatile because health checks read it from other threads.
     */
-  private[memstore] var lastIngestionTime = Long.MinValue
+  @volatile private[memstore] var lastIngestionTime = Long.MinValue
+
+  /**
+    * Wall-clock ingestion lag of this shard in millis: how far behind "now" the newest ingested data is.
+    * Computed on demand so that it keeps growing if ingestion stalls entirely.
+    * @return None if nothing has been ingested yet
+    */
+  def ingestionLagMillis: Option[Long] = {
+    val last = lastIngestionTime
+    if (last == Long.MinValue) None else Some(Math.max(0, System.currentTimeMillis() - last))
+  }
 
   // Flush groups when ingestion time is observed to cross a time boundary (typically an hour),
   // plus a group-specific offset. This simplifies disaster recovery -- chunks can be copied

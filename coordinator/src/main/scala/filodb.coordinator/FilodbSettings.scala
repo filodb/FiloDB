@@ -56,6 +56,13 @@ final class FilodbSettings(val conf: Config) {
   lazy val grpcPortList = config.as[Option[Seq[Int]]]("cluster-discovery.grpc-port-list")
   lazy val localhostOrdinal = config.as[Option[Int]]("cluster-discovery.localhost-ordinal")
 
+  /**
+   * If set, an Active shard whose ingestion lag is above this threshold is reported as unhealthy in the
+   * statusV2 / GetShardMapV2 response. None disables the check.
+   */
+  lazy val ingestionLagUnhealthyThreshold =
+    config.as[Option[FiniteDuration]]("cluster-discovery.ingestion-lag-unhealthy-threshold")
+
   lazy val minNumNodes = config.as[Option[Int]]("min-num-nodes-in-cluster")
 
   /**
