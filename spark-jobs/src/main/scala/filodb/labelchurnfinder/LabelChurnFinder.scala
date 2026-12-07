@@ -66,7 +66,7 @@ object LabelChurnFinderMain extends App with StrictLogging {
   if (dsSettings.filodbConfig.as[Boolean]("labelchurnfinder.iceberg-export.enabled")) {
     val exportStartMs = System.currentTimeMillis()
     try {
-      new PartKeyIcebergExporter(dsSettings.filodbConfig).exportPartKeys(spark, partKeys)
+      new PartKeyIcebergExporter(dsSettings.filodbConfig).exportPartKeys(spark, partKeys, jobStartMs)
     } catch {
       case NonFatal(e) =>
         icebergExportFailures.increment()

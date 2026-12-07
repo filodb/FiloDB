@@ -13,6 +13,7 @@ import org.apache.spark.sql.functions._
  * Writes a daily snapshot of the partKeys of the configured workspaces to one Iceberg table
  * <catalog>.<database>.<table>, partitioned by (snapshot_date, mosaic_partition).
  * A run replaces only its own (snapshot_date, mosaic_partition) partition.
+ * snapshot_ts and snapshot_date (UTC) are the start of the job, inserted_timestamp is the start of the write.
  *
  * Requires following typesafe config properties:
  *
@@ -38,7 +39,8 @@ class PartKeyIcebergExporter(filodbConfig: Config) extends StrictLogging {
   /**
    * Maps the time series to the rows of the Iceberg table.
    */
-  private[labelchurnfinder] def exportRows(partKeys: Dataset[PartKeyRow], snapshotTs: Long): DataFrame = {
+  private[labelchurnfinder] def exportRows(partKeys: Dataset[PartKeyRow], snapshotTs: Long,
+                                           insertedTs: Long): DataFrame = {
     val snapshotDate = Date.valueOf(Instant.ofEpochMilli(snapshotTs).atZone(ZoneOffset.UTC).toLocalDate)
     partKeys.select(
       col("ws"),
@@ -49,13 +51,15 @@ class PartKeyIcebergExporter(filodbConfig: Config) extends StrictLogging {
       col("endTime").alias("end_time"),
       lit(mosaicPartition).alias("mosaic_partition"),
       lit(snapshotDate).alias("snapshot_date"),
-      lit(snapshotTs).alias("snapshot_ts"))
+      lit(snapshotTs).alias("snapshot_ts"),
+      lit(insertedTs).alias("inserted_timestamp"))
   }
 
   /**
    * Writes the time series of the configured workspaces to the Iceberg table.
+   * @param snapshotTs the start of the job in epoch millis, it defines snapshot_date (UTC) and snapshot_ts
    */
-  def exportPartKeys(spark: SparkSession, partKeys: Dataset[PartKeyRow]): Unit = {
+  def exportPartKeys(spark: SparkSession, partKeys: Dataset[PartKeyRow], snapshotTs: Long): Unit = {
     require(basePath.nonEmpty, s"filodb.$exportConfigPath.base-path must be set when the export is enabled")
     import partKeys.sparkSession.implicits._
     val workspaces = partKeys.select("ws").as[String].distinct().collect()
@@ -65,7 +69,7 @@ class PartKeyIcebergExporter(filodbConfig: Config) extends StrictLogging {
     if (workspaces.nonEmpty) {
       spark.sql(s"CREATE DATABASE IF NOT EXISTS $catalog.$database")
       spark.sql(sqlCreateTable)
-      exportRows(partKeys, System.currentTimeMillis())
+      exportRows(partKeys, snapshotTs, System.currentTimeMillis())
         .filter(col("ws").isin(workspaces: _*))
         .sortWithinPartitions("ws")
         .writeTo(s"$catalog.$database.$table")
@@ -85,7 +89,8 @@ class PartKeyIcebergExporter(filodbConfig: Config) extends StrictLogging {
        | end_time long,
        | mosaic_partition string,
        | snapshot_date date,
-       | snapshot_ts long
+       | snapshot_ts long,
+       | inserted_timestamp long
        | )
        | USING iceberg
        | PARTITIONED BY (snapshot_date, mosaic_partition)

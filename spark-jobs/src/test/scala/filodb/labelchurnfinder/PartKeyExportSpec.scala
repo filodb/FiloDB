@@ -73,14 +73,15 @@ class PartKeyExportSpec extends AnyFunSpec with Matchers with BeforeAndAfterAll 
         |""".stripMargin))
     val partKeys = Seq(partKey("ws1", "pod-a", Long.MaxValue)).toDS()
     val snapshotTs = Instant.parse("2025-11-05T23:59:59Z").toEpochMilli
+    val insertedTs = Instant.parse("2025-11-06T02:30:00Z").toEpochMilli
 
-    val rows = exporter.exportRows(partKeys, snapshotTs)
+    val rows = exporter.exportRows(partKeys, snapshotTs, insertedTs)
 
     // the columns and types must match the columns of the CREATE TABLE statement
     rows.schema.fields.map(f => f.name -> f.dataType.simpleString).toSeq shouldEqual Seq(
       "ws" -> "string", "ns" -> "string", "metric" -> "string", "labels" -> "map<string,string>",
       "start_time" -> "bigint", "end_time" -> "bigint", "mosaic_partition" -> "string",
-      "snapshot_date" -> "date", "snapshot_ts" -> "bigint")
+      "snapshot_date" -> "date", "snapshot_ts" -> "bigint", "inserted_timestamp" -> "bigint")
 
     val row = rows.collect().head
     row.getAs[String]("ws") shouldEqual "ws1"
@@ -91,7 +92,9 @@ class PartKeyExportSpec extends AnyFunSpec with Matchers with BeforeAndAfterAll 
     row.getAs[Long]("start_time") shouldEqual 1000L
     row.getAs[Long]("end_time") shouldEqual Long.MaxValue
     row.getAs[String]("mosaic_partition") shouldEqual "tsdb7"
+    // the date is the job start (UTC), not the start of the write that happens after midnight
     row.getAs[java.sql.Date]("snapshot_date") shouldEqual java.sql.Date.valueOf("2025-11-05")
     row.getAs[Long]("snapshot_ts") shouldEqual snapshotTs
+    row.getAs[Long]("inserted_timestamp") shouldEqual insertedTs
   }
 }
