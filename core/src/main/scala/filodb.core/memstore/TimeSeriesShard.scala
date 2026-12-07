@@ -1000,7 +1000,7 @@ class TimeSeriesShard(val ref: DatasetRef,
 
   private def updateIndexWithEndTime(p: TimeSeriesPartition,
                                      partFlushChunks: Iterator[ChunkSet],
-                                     dirtyParts: debox.Buffer[Int]): Unit = {
+                                     flushGroup: FlushGroup): Unit = {
     // TODO re-enable following assertion. Am noticing that monix uses TrampolineExecutionContext
     // causing the iterator to be consumed synchronously in some cases. It doesnt
     // seem to be consistent environment to environment.
@@ -1013,8 +1013,10 @@ class TimeSeriesShard(val ref: DatasetRef,
         var endTime = p.timestampOfLatestSample
         if (endTime == -1) endTime = System.currentTimeMillis() // this can happen if no sample after reboot
         updatePartEndTimeInIndex(p, endTime)
-        dirtyParts += p.partID
-        val oldActivelyIngestingSize = activelyIngesting.size
+        // Snapshot the ended part key now. Once marked as not ingesting below, the partition can be evicted
+        // (and its memory freed) before writeDirtyPartKeys runs, which would otherwise skip it and leave the
+        // previously persisted endTime of Long.MaxValue in the column store.
+        flushGroup.addEndedPartKey(p.partID, toPartKeyRecord(p, endTime))
         activelyIngesting -= p.partID
 
         markPartAsNotIngesting(p, odp = false)
@@ -1151,10 +1153,13 @@ class TimeSeriesShard(val ref: DatasetRef,
         val tsp = part.asInstanceOf[TimeSeriesPartition]
         brRowReader.schema = schema.ingestionSchema
         brRowReader.recordOffset = recordOff
-        tsp.ingest(ingestionTime, brRowReader, blockFactoryPool.checkoutForOverflow(group),
+        val ingested = tsp.ingest(ingestionTime, brRowReader, blockFactoryPool.checkoutForOverflow(group),
           storeConfig.timeAlignedChunksEnabled, flushBoundaryMillis, acceptDuplicateSamples, maxChunkTime)
-        // time series was inactive and has just started re-ingesting
-        if (!tsp.ingesting) {
+        // time series was inactive and has just started re-ingesting.
+        // Only reactivate if the sample was actually accepted: out-of-order or duplicate samples
+        // (common with late or re-sent delta metrics) are dropped and must not flip the series back to
+        // ingesting, which would reset its endTime to Long.MaxValue without any new data.
+        if (ingested && !tsp.ingesting) {
           // DO NOT use activelyIngesting to check above condition since it is slow and is called for every sample
           activelyIngesting.synchronized {
             if (!tsp.ingesting) {
@@ -1454,15 +1459,19 @@ class TimeSeriesShard(val ref: DatasetRef,
 
   def toPartKeyRecord(p: TimeSeriesPartition): PartKeyRecord = {
     assertThreadName(IOSchedName)
-    var startTime = partKeyIndex.startTimeFromPartId(p.partID)
-    if (startTime == -1) startTime = p.earliestTime // can remotely happen since lucene reads are eventually consistent
-    if (startTime == Long.MaxValue) startTime = 0 // if for any reason we cant find the startTime, use 0
     val endTime = if (p.ingesting) {
       Long.MaxValue
     } else {
       val et = p.timestampOfLatestSample  // -1 can be returned if no sample after reboot
       if (et == -1) System.currentTimeMillis() else et
     }
+    toPartKeyRecord(p, endTime)
+  }
+
+  private def toPartKeyRecord(p: TimeSeriesPartition, endTime: Long): PartKeyRecord = {
+    var startTime = partKeyIndex.startTimeFromPartId(p.partID)
+    if (startTime == -1) startTime = p.earliestTime // can remotely happen since lucene reads are eventually consistent
+    if (startTime == Long.MaxValue) startTime = 0 // if for any reason we cant find the startTime, use 0
     PartKeyRecord(p.partKeyBytes, startTime, endTime, shardNum)
   }
 
@@ -1488,7 +1497,7 @@ class TimeSeriesShard(val ref: DatasetRef,
          in writeChunksFuture below */
 
       /* Step 4: Update endTime of all partKeys that stopped ingesting in this flush period. */
-      updateIndexWithEndTime(p, chunks, flushGroup.dirtyPartsToFlush)
+      updateIndexWithEndTime(p, chunks, flushGroup)
       chunks
     }
 
@@ -1621,16 +1630,30 @@ class TimeSeriesShard(val ref: DatasetRef,
 
   // scalastyle:off method.length
   def writeDirtyPartKeys(flushGroup: FlushGroup): Future[Response] = {
-    val partKeyRecords = InMemPartitionIterator2(flushGroup.dirtyPartsToFlush).map(toPartKeyRecord)
     assertThreadName(IOSchedName)
+    val dirtyRecords = InMemPartitionIterator2(flushGroup.dirtyPartsToFlush).map(toPartKeyRecord)
+    // Series that ended in this flush are persisted from the snapshot taken at end detection, since the
+    // partition may have been evicted since. If it has restarted ingesting in the meantime, persist that instead.
+    val partKeyRecords = flushGroup.endedPartKeys match {
+      case Some(ended) => dirtyRecords ++ Iterator.range(0, ended.partIds.length).map { i =>
+                            val p = partitions.get(ended.partIds(i))
+                            if (p != UnsafeUtils.ZeroPointer && p.ingesting) toPartKeyRecord(p) else ended.records(i)
+                          }
+      case None        => dirtyRecords
+    }
+    val numEnded = flushGroup.endedPartKeys match {
+      case Some(ended) => ended.partIds.length
+      case None        => 0
+    }
+    val numPartKeys = flushGroup.dirtyPartsToFlush.length + numEnded
     val updateHour = System.currentTimeMillis() / 1000 / 60 / 60
     colStore.writePartKeys(ref, shardNum,
       Observable.fromIteratorUnsafe(partKeyRecords),
       storeConfig.diskTTLSeconds, updateHour).map { resp =>
-      if (flushGroup.dirtyPartsToFlush.length > 0) {
-        logger.info(s"Finished flush of partKeys numPartKeys=${flushGroup.dirtyPartsToFlush.length}" +
+      if (numPartKeys > 0) {
+        logger.info(s"Finished flush of partKeys numPartKeys=$numPartKeys" +
           s" resp=$resp for dataset=$ref shard=$shardNum")
-        shardStats.numDirtyPartKeysFlushed.increment(flushGroup.dirtyPartsToFlush.length)
+        shardStats.numDirtyPartKeysFlushed.increment(numPartKeys)
       }
       resp
     }.recover { case e =>
