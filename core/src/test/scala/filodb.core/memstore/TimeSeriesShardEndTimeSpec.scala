@@ -6,27 +6,29 @@ import scala.concurrent.duration._
 import com.typesafe.config.ConfigFactory
 import monix.eval.Task
 import monix.reactive.Observable
-import org.scalatest.BeforeAndAfter
 import org.scalatest.concurrent.{Eventually, ScalaFutures}
 import org.scalatest.funspec.AnyFunSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.time.{Millis, Seconds, Span}
 
 import filodb.core._
+import filodb.core.binaryrecord2.RecordBuilder
 import filodb.core.metadata.Schemas
 import filodb.core.store._
+import filodb.memory.MemFactory
+import filodb.memory.format.ZeroCopyUTF8String._
 
 /**
  * Tests for reliable detection and persistence of time series endTime, especially for
  * intermittently reporting series (for example delta metrics).
+ *
+ * Each scenario runs against both shard types: OnDemandPagingShard, and DownsamplableOnDemandPagingShard
+ * which additionally writes part keys to the downsample keyspace.
  */
-class TimeSeriesShardEndTimeSpec extends AnyFunSpec with Matchers with BeforeAndAfter
-                                 with ScalaFutures with Eventually {
+class TimeSeriesShardEndTimeSpec extends AnyFunSpec with Matchers with ScalaFutures with Eventually {
   implicit val s: monix.execution.Scheduler = monix.execution.Scheduler.Implicits.global
   implicit override val patienceConfig: PatienceConfig =
     PatienceConfig(timeout = Span(10, Seconds), interval = Span(50, Millis))
-
-  import MachineMetricsData._
 
   /**
    * Column store that remembers the latest persisted PartKeyRecord per series, and that can
@@ -46,130 +48,165 @@ class TimeSeriesShardEndTimeSpec extends AnyFunSpec with Matchers with BeforeAnd
                                partKeys: Observable[PartKeyRecord], diskTTLSeconds: Long,
                                updateHour: Long, writeToPkUTTable: Boolean = true): Future[Response] = {
       partKeys.foreach { pk =>
-        latestPartKeys.put(dataset1.partKeySchema.stringify(pk.partKey), pk)
+        latestPartKeys.put(Schemas.global.part.binSchema.stringify(pk.partKey), pk)
       }.map(_ => Success)
+    }
+
+    def persistedEndTime(seriesName: String): Long = {
+      import scala.jdk.CollectionConverters._
+      latestPartKeys.asScala.collectFirst {
+        case (k, v) if k.contains(seriesName) => v.endTime
+      }.getOrElse(fail(s"part key for $seriesName was never persisted"))
     }
   }
 
-  val config = ConfigFactory.load("application_test.conf").getConfig("filodb")
-  val colStore = new RecordingColumnStore
-  val memStore = new TimeSeriesMemStore(config, colStore, colStore, new InMemoryMetaStore())
-
+  val ref = DatasetRef("prometheus")
   val flushInterval = 1.hour.toMillis
   val storeConf = TestData.storeConf.copy(groupsPerShard = 1, flushInterval = 1.hour, maxChunkTime = 2.hours,
                                           diskTTLSeconds = 3.days.toSeconds.toInt)
-
-  after {
-    colStore.chunkWriteGate = Future.successful(())
-    colStore.latestPartKeys.clear()
-    memStore.reset()
-    memStore.metastore.clearAllData()
-  }
-
-  private def setupShard(): TimeSeriesShard = {
-    memStore.setup(dataset1.ref, Schemas(schema1), 0, storeConf, 1, TestData.downsampleConf)
-    memStore.getShardE(dataset1.ref, 0)
-  }
-
-  private var offset = 0
-
-  /** Builds a one-sample container for series `seriesName`, with the given sample and ingestion time. */
-  private def sample(seriesName: String, sampleTs: Long, ingestionTime: Long): SomeData = {
-    offset += 1
-    records(dataset1, Stream(Seq(sampleTs, 1.0, 2.0, 3.0, 4L, seriesName)), offset, ingestionTime)
-  }
-
-  /** Mimics TimeSeriesShard.startIngestion: create flush tasks, ingest, then run the flush tasks. */
-  private def ingestAndStartFlush(shard: TimeSeriesShard, data: SomeData): Future[Seq[Response]] = {
-    val tasks = shard.createFlushTasks(data.records)
-    shard.ingest(data)
-    Task.sequence(tasks).runToFuture
-  }
-
-  private def ingestAndFlush(shard: TimeSeriesShard, data: SomeData): Seq[Response] =
-    ingestAndStartFlush(shard, data).futureValue
-
-  private def persistedEndTime(seriesName: String): Long = {
-    import scala.jdk.CollectionConverters._
-    colStore.latestPartKeys.asScala.collectFirst {
-      case (k, v) if k.contains(seriesName) => v.endTime
-    }.getOrElse(fail(s"part key for $seriesName was never persisted"))
-  }
 
   // Series 0 is the intermittent series under test (partId 0); Series 1 keeps the shard
   // ingesting so flushes keep happening.
   val lastSampleTs = 100000L
   val t0 = 1000L
 
-  /**
-   * Ingests one sample for Series 0, then keeps Series 1 going for two flush intervals so that
-   * Series 0 ends. Returns the shard with endTime detected for Series 0.
-   */
-  private def ingestUntilIntermittentSeriesEnds(shard: TimeSeriesShard): Unit = {
-    ingestAndFlush(shard, sample("Series 0", lastSampleTs, t0))
-    ingestAndFlush(shard, sample("Series 1", lastSampleTs + 1000, t0 + 1))
-    // first flush: Series 0 chunk gets flushed, series still considered ingesting
-    ingestAndFlush(shard, sample("Series 1", lastSampleTs + flushInterval, t0 + flushInterval))
-    shard.partitions.get(0).ingesting shouldEqual true
-    // second flush: no chunks for Series 0, so its end is detected
-    ingestAndFlush(shard, sample("Series 1", lastSampleTs + 2 * flushInterval, t0 + 2 * flushInterval))
-    shard.partitions.get(0).ingesting shouldEqual false
-    shard.refreshPartKeyIndexBlocking()
-    shard.partKeyIndex.endTimeFromPartId(0) shouldEqual lastSampleTs
-    persistedEndTime("Series 0") shouldEqual lastSampleTs
+  class Fixture(writeDownsampleIndex: Boolean) {
+    val config = ConfigFactory.parseString(
+        s"filodb.downsampler.write-downsample-index-by-raw-ingesting-store = $writeDownsampleIndex")
+      .withFallback(ConfigFactory.load("application_test.conf")).resolve().getConfig("filodb")
+    val rawStore = new RecordingColumnStore
+    val dsStore = new RecordingColumnStore
+    val memStore = new TimeSeriesMemStore(config, rawStore, dsStore, new InMemoryMetaStore())
+    memStore.setup(ref, Schemas.global, 0, storeConf, 1, TestData.downsampleConf)
+    val shard = memStore.getShardE(ref, 0)
+    if (writeDownsampleIndex) shard shouldBe a[DownsamplableOnDemandPagingShard]
+
+    private var offset = 0
+
+    /** Builds a one-sample gauge container for series `seriesName`, with the given sample and ingestion time. */
+    def sample(seriesName: String, sampleTs: Long, ingestionTime: Long): SomeData = {
+      offset += 1
+      val builder = new RecordBuilder(MemFactory.onHeapFactory) {
+        override def currentTimeMillis: Long = ingestionTime
+      }
+      builder.startNewRecord(Schemas.gauge)
+      builder.addSlowly(sampleTs)
+      builder.addSlowly(1.0)
+      builder.addSlowly("intermittent_delta".utf8)
+      builder.addSlowly(Map("_ws_".utf8 -> "ws".utf8, "_ns_".utf8 -> "ns".utf8, "series".utf8 -> seriesName.utf8))
+      builder.endRecord()
+      SomeData(builder.allContainers.head, offset)
+    }
+
+    /** Mimics TimeSeriesShard.startIngestion: create flush tasks, ingest, then run the flush tasks. */
+    def ingestAndStartFlush(data: SomeData): Future[Seq[Response]] = {
+      val tasks = shard.createFlushTasks(data.records)
+      shard.ingest(data)
+      Task.sequence(tasks).runToFuture
+    }
+
+    def ingestAndFlush(data: SomeData): Seq[Response] = ingestAndStartFlush(data).futureValue
+
+    /** Checks the endTime persisted for Series 0 in the raw keyspace, and in the downsample keyspace if enabled */
+    def persistedEndTimeShouldEqual(expected: Long): Unit = {
+      rawStore.persistedEndTime("Series 0") shouldEqual expected
+      if (writeDownsampleIndex) dsStore.persistedEndTime("Series 0") shouldEqual expected
+    }
+
+    /**
+     * Ingests one sample for Series 0, then keeps Series 1 going for two flush intervals so that
+     * Series 0 ends.
+     */
+    def ingestUntilIntermittentSeriesEnds(): Unit = {
+      ingestAndFlush(sample("Series 0", lastSampleTs, t0))
+      ingestAndFlush(sample("Series 1", lastSampleTs + 1000, t0 + 1))
+      // first flush: Series 0 chunk gets flushed, series still considered ingesting
+      ingestAndFlush(sample("Series 1", lastSampleTs + flushInterval, t0 + flushInterval))
+      shard.partitions.get(0).ingesting shouldEqual true
+      persistedEndTimeShouldEqual(Long.MaxValue)
+      // second flush: no chunks for Series 0, so its end is detected
+      ingestAndFlush(sample("Series 1", lastSampleTs + 2 * flushInterval, t0 + 2 * flushInterval))
+      shard.partitions.get(0).ingesting shouldEqual false
+      shard.refreshPartKeyIndexBlocking()
+      shard.partKeyIndex.endTimeFromPartId(0) shouldEqual lastSampleTs
+      persistedEndTimeShouldEqual(lastSampleTs)
+    }
   }
 
-  it("should not reactivate an ended series when its new sample is dropped as out of order") {
-    val shard = setupShard()
-    ingestUntilIntermittentSeriesEnds(shard)
-    val activeBefore = shard.activelyIngesting.synchronized(shard.activelyIngesting.size)
-
-    // late / re-sent sample, older than what has already been ingested and flushed. It is dropped.
-    ingestAndFlush(shard, sample("Series 0", lastSampleTs - 1000, t0 + 2 * flushInterval + 1))
-
-    shard.partitions.get(0).ingesting shouldEqual false
-    shard.activelyIngesting.synchronized(shard.activelyIngesting(0)) shouldEqual false
-    shard.activelyIngesting.synchronized(shard.activelyIngesting.size) shouldEqual activeBefore
-    shard.refreshPartKeyIndexBlocking()
-    shard.partKeyIndex.endTimeFromPartId(0) shouldEqual lastSampleTs
+  private def withFixture(writeDownsampleIndex: Boolean)(test: Fixture => Unit): Unit = {
+    val f = new Fixture(writeDownsampleIndex)
+    try test(f) finally f.memStore.shutdown()
   }
 
-  it("should still reactivate an ended series when a newer sample arrives") {
-    val shard = setupShard()
-    ingestUntilIntermittentSeriesEnds(shard)
+  for { writeDownsampleIndex <- Seq(false, true) } {
+    val mode = if (writeDownsampleIndex) "with downsample index writes" else "without downsample index writes"
 
-    ingestAndFlush(shard, sample("Series 0", lastSampleTs + 3 * flushInterval, t0 + 2 * flushInterval + 1))
+    describe(s"endTime detection $mode") {
+      it("should detect and persist end of ingestion of an intermittent series") {
+        withFixture(writeDownsampleIndex) { f =>
+          f.ingestUntilIntermittentSeriesEnds()
+        }
+      }
 
-    shard.partitions.get(0).ingesting shouldEqual true
-    shard.refreshPartKeyIndexBlocking()
-    shard.partKeyIndex.endTimeFromPartId(0) shouldEqual Long.MaxValue
-  }
+      it("should not reactivate an ended series when its new sample is dropped as out of order") {
+        withFixture(writeDownsampleIndex) { f =>
+          import f.shard
+          f.ingestUntilIntermittentSeriesEnds()
+          val activeBefore = shard.activelyIngesting.synchronized(shard.activelyIngesting.size)
 
-  it("should persist endTime even if the ended partition is evicted before part keys are written") {
-    val shard = setupShard()
-    ingestAndFlush(shard, sample("Series 0", lastSampleTs, t0))
-    ingestAndFlush(shard, sample("Series 1", lastSampleTs + 1000, t0 + 1))
-    ingestAndFlush(shard, sample("Series 1", lastSampleTs + flushInterval, t0 + flushInterval))
-    // Series 0 part key was persisted as actively ingesting
-    persistedEndTime("Series 0") shouldEqual Long.MaxValue
+          // late / re-sent sample, older than what has already been ingested and flushed. It is dropped.
+          f.ingestAndFlush(f.sample("Series 0", lastSampleTs - 1000, t0 + 2 * flushInterval + 1))
 
-    // Next flush detects the end of Series 0. Hold back chunk write completion so that part key
-    // persistence (which waits for chunk writes) happens after the eviction below.
-    val gate = Promise[Unit]()
-    colStore.chunkWriteGate = gate.future
-    val flushFut = ingestAndStartFlush(shard,
-      sample("Series 1", lastSampleTs + 2 * flushInterval, t0 + 2 * flushInterval))
-    eventually { shard.partitions.get(0).ingesting shouldEqual false }
+          shard.partitions.get(0).ingesting shouldEqual false
+          shard.activelyIngesting.synchronized(shard.activelyIngesting(0)) shouldEqual false
+          shard.activelyIngesting.synchronized(shard.activelyIngesting.size) shouldEqual activeBefore
+          shard.refreshPartKeyIndexBlocking()
+          shard.partKeyIndex.endTimeFromPartId(0) shouldEqual lastSampleTs
+        }
+      }
 
-    // memory pressure: the just-ended partition is evicted
-    shard.evictPartitions(1) shouldEqual true
-    shard.partitions.get(0) shouldEqual null
+      it("should still reactivate an ended series when a newer sample arrives") {
+        withFixture(writeDownsampleIndex) { f =>
+          import f.shard
+          f.ingestUntilIntermittentSeriesEnds()
 
-    gate.success(())
-    flushFut.futureValue
+          f.ingestAndFlush(f.sample("Series 0", lastSampleTs + 3 * flushInterval, t0 + 2 * flushInterval + 1))
 
-    persistedEndTime("Series 0") shouldEqual lastSampleTs
-    shard.refreshPartKeyIndexBlocking()
-    shard.partKeyIndex.endTimeFromPartId(0) shouldEqual lastSampleTs
+          shard.partitions.get(0).ingesting shouldEqual true
+          shard.refreshPartKeyIndexBlocking()
+          shard.partKeyIndex.endTimeFromPartId(0) shouldEqual Long.MaxValue
+        }
+      }
+
+      it("should persist endTime even if the ended partition is evicted before part keys are written") {
+        withFixture(writeDownsampleIndex) { f =>
+          import f.shard
+          f.ingestAndFlush(f.sample("Series 0", lastSampleTs, t0))
+          f.ingestAndFlush(f.sample("Series 1", lastSampleTs + 1000, t0 + 1))
+          f.ingestAndFlush(f.sample("Series 1", lastSampleTs + flushInterval, t0 + flushInterval))
+          // Series 0 part key was persisted as actively ingesting
+          f.persistedEndTimeShouldEqual(Long.MaxValue)
+
+          // Next flush detects the end of Series 0. Hold back chunk write completion so that part key
+          // persistence (which waits for chunk writes) happens after the eviction below.
+          val gate = Promise[Unit]()
+          f.rawStore.chunkWriteGate = gate.future
+          val flushFut = f.ingestAndStartFlush(
+            f.sample("Series 1", lastSampleTs + 2 * flushInterval, t0 + 2 * flushInterval))
+          eventually { shard.partitions.get(0).ingesting shouldEqual false }
+
+          // memory pressure: the just-ended partition is evicted
+          shard.evictPartitions(1) shouldEqual true
+          Option(shard.partitions.get(0)) shouldEqual None
+
+          gate.success(())
+          flushFut.futureValue
+
+          f.persistedEndTimeShouldEqual(lastSampleTs)
+          shard.refreshPartKeyIndexBlocking()
+          shard.partKeyIndex.endTimeFromPartId(0) shouldEqual lastSampleTs
+        }
+      }
+    }
   }
 }

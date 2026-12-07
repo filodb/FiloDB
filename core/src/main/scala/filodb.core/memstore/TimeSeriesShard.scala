@@ -1628,24 +1628,38 @@ class TimeSeriesShard(val ref: DatasetRef,
     }
   }
 
-  // scalastyle:off method.length
-  def writeDirtyPartKeys(flushGroup: FlushGroup): Future[Response] = {
-    assertThreadName(IOSchedName)
+  /**
+   * Part key records to persist at the end of a flush: the dirty partitions, plus the series whose end of
+   * ingestion was detected in this flush. Every writer of part keys for a flush must use this, since ended
+   * series are not part of flushGroup.dirtyPartsToFlush.
+   */
+  protected def dirtyPartKeyRecords(flushGroup: FlushGroup): Iterator[PartKeyRecord] = {
     val dirtyRecords = InMemPartitionIterator2(flushGroup.dirtyPartsToFlush).map(toPartKeyRecord)
     // Series that ended in this flush are persisted from the snapshot taken at end detection, since the
     // partition may have been evicted since. If it has restarted ingesting in the meantime, persist that instead.
-    val partKeyRecords = flushGroup.endedPartKeys match {
+    flushGroup.endedPartKeys match {
       case Some(ended) => dirtyRecords ++ Iterator.range(0, ended.partIds.length).map { i =>
                             val p = partitions.get(ended.partIds(i))
                             if (p != UnsafeUtils.ZeroPointer && p.ingesting) toPartKeyRecord(p) else ended.records(i)
                           }
       case None        => dirtyRecords
     }
+  }
+
+  /** Upper bound on the number of records returned by dirtyPartKeyRecords, for logging and stats */
+  protected def numDirtyPartKeys(flushGroup: FlushGroup): Int = {
     val numEnded = flushGroup.endedPartKeys match {
       case Some(ended) => ended.partIds.length
       case None        => 0
     }
-    val numPartKeys = flushGroup.dirtyPartsToFlush.length + numEnded
+    flushGroup.dirtyPartsToFlush.length + numEnded
+  }
+
+  // scalastyle:off method.length
+  def writeDirtyPartKeys(flushGroup: FlushGroup): Future[Response] = {
+    assertThreadName(IOSchedName)
+    val partKeyRecords = dirtyPartKeyRecords(flushGroup)
+    val numPartKeys = numDirtyPartKeys(flushGroup)
     val updateHour = System.currentTimeMillis() / 1000 / 60 / 60
     colStore.writePartKeys(ref, shardNum,
       Observable.fromIteratorUnsafe(partKeyRecords),
