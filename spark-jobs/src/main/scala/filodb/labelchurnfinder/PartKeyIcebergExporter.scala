@@ -11,8 +11,9 @@ import org.apache.spark.sql.functions._
 
 /**
  * Writes a daily snapshot of the partKeys of the configured workspaces to one Iceberg table
- * <catalog>.<database>.<table>, partitioned by (snapshot_date, mosaic_partition).
- * A run replaces only its own (snapshot_date, mosaic_partition) partition.
+ * <catalog>.<database>.<table>, partitioned by (snapshot_date, region, mosaic_partition).
+ * A run replaces only its own (snapshot_date, region, mosaic_partition) partition.
+ * region is the name of the Kubernetes cluster (K8S_CLUSTER_NAME).
  * snapshot_ts and snapshot_date (UTC) are the start of the job, inserted_timestamp is the start of the write.
  *
  * Requires following typesafe config properties:
@@ -27,7 +28,8 @@ import org.apache.spark.sql.functions._
  * }
  * }}}
  */
-class PartKeyIcebergExporter(filodbConfig: Config) extends StrictLogging {
+class PartKeyIcebergExporter(filodbConfig: Config, region: String = sys.env.getOrElse("K8S_CLUSTER_NAME", "local"))
+  extends StrictLogging {
   private val exportConfigPath = "labelchurnfinder.iceberg-export"
   private val catalog = filodbConfig.as[String](s"$exportConfigPath.catalog")
   private val database = filodbConfig.as[String](s"$exportConfigPath.database")
@@ -52,7 +54,8 @@ class PartKeyIcebergExporter(filodbConfig: Config) extends StrictLogging {
       lit(mosaicPartition).alias("mosaic_partition"),
       lit(snapshotDate).alias("snapshot_date"),
       lit(snapshotTs).alias("snapshot_ts"),
-      lit(insertedTs).alias("inserted_timestamp"))
+      lit(insertedTs).alias("inserted_timestamp"),
+      lit(region).alias("region"))
   }
 
   /**
@@ -90,10 +93,11 @@ class PartKeyIcebergExporter(filodbConfig: Config) extends StrictLogging {
        | mosaic_partition string,
        | snapshot_date date,
        | snapshot_ts long,
-       | inserted_timestamp long
+       | inserted_timestamp long,
+       | region string
        | )
        | USING iceberg
-       | PARTITIONED BY (snapshot_date, mosaic_partition)
+       | PARTITIONED BY (snapshot_date, region, mosaic_partition)
        | LOCATION '$basePath/$database/$table'
        |""".stripMargin
 }

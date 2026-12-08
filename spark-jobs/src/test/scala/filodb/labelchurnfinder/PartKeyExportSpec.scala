@@ -70,7 +70,7 @@ class PartKeyExportSpec extends AnyFunSpec with Matchers with BeforeAndAfterAll 
         |  base-path = "s3a://bucket/path"
         |  workspaces = []
         |}
-        |""".stripMargin))
+        |""".stripMargin), region = "us-west-3t")
     val partKeys = Seq(partKey("ws1", "pod-a", Long.MaxValue)).toDS()
     val snapshotTs = Instant.parse("2025-11-05T23:59:59Z").toEpochMilli
     val insertedTs = Instant.parse("2025-11-06T02:30:00Z").toEpochMilli
@@ -81,7 +81,7 @@ class PartKeyExportSpec extends AnyFunSpec with Matchers with BeforeAndAfterAll 
     rows.schema.fields.map(f => f.name -> f.dataType.simpleString).toSeq shouldEqual Seq(
       "ws" -> "string", "ns" -> "string", "metric" -> "string", "labels" -> "map<string,string>",
       "start_time" -> "bigint", "end_time" -> "bigint", "mosaic_partition" -> "string",
-      "snapshot_date" -> "date", "snapshot_ts" -> "bigint", "inserted_timestamp" -> "bigint")
+      "snapshot_date" -> "date", "snapshot_ts" -> "bigint", "inserted_timestamp" -> "bigint", "region" -> "string")
 
     val row = rows.collect().head
     row.getAs[String]("ws") shouldEqual "ws1"
@@ -96,5 +96,6 @@ class PartKeyExportSpec extends AnyFunSpec with Matchers with BeforeAndAfterAll 
     row.getAs[java.sql.Date]("snapshot_date") shouldEqual java.sql.Date.valueOf("2025-11-05")
     row.getAs[Long]("snapshot_ts") shouldEqual snapshotTs
     row.getAs[Long]("inserted_timestamp") shouldEqual insertedTs
+    row.getAs[String]("region") shouldEqual "us-west-3t"
   }
 }
