@@ -268,10 +268,16 @@ TimeSeriesShard(ref, schemas, storeConfig, numShards, quotaSource, shardNum, buf
   private def odpPartTask(partIdsNotInMemory: Buffer[Int], partKeyBytesToPage: ArrayBuffer[Array[Byte]],
                           pagingMethods: ArrayBuffer[ChunkScanMethod], chunkMethod: ChunkScanMethod) =
   if (partIdsNotInMemory.nonEmpty) {
+    // Look up series end times here on the query thread so the ingestion thread does no extra index reads
+    val pagingMethodFor = debox.Map.empty[Int, ChunkScanMethod]
+    if (odpGapFreePaging) {
+      partIdsNotInMemory.foreach(id => pagingMethodFor.update(id, pageToSeriesEnd(id, chunkMethod)))
+    }
     createODPPartitionsTask(partIdsNotInMemory, { case (pId, pkBytes) =>
+      val pagingMethod = pagingMethodFor.get(pId).getOrElse(chunkMethod)
       partKeyBytesToPage += pkBytes
-      pagingMethods += chunkMethod
-      logger.debug(s"Finished creating part for full odp. Now need to page partId=$pId chunkMethod=$chunkMethod")
+      pagingMethods += pagingMethod
+      logger.debug(s"Finished creating part for full odp. Now need to page partId=$pId chunkMethod=$pagingMethod")
       shardStats.partitionsRestored.increment()
     }).executeOn(ingestSched).asyncBoundary
     // asyncBoundary above will cause subsequent map operations to run on designated scheduler for task or observable
@@ -339,6 +345,29 @@ TimeSeriesShard(ref, schemas, storeConfig, numShards, quotaSource, shardNum, buf
   }
 
   /**
+   * Range to page in for a partition that has no chunks in memory.
+   *
+   * Once a partition has chunks in memory, chunksToODP only pages [queryStart, earliestTime) and assumes memory
+   * holds everything after that. So a partition with no chunks must be paged up to its newest data on disk, not
+   * just up to the query end, or later queries past that end will never page the rest:
+   *  - a series that stopped ingesting: up to its last sample (index endTime)
+   *  - a series the index still marks as ingesting (endTime Long.MaxValue), e.g. one recovered at restart that
+   *    hasn't ingested since: up to now. Ingestion only appends newer chunks after it.
+   * Controlled by memstore.odp-gap-free-paging-enabled.
+   */
+  private[memstore] def pageToSeriesEnd(partId: Int, method: ChunkScanMethod): ChunkScanMethod = method match {
+    case TimeRangeChunkScan(start, end) if odpGapFreePaging =>
+      val endTime = partKeyIndex.endTimeFromPartId(partId)
+      val seriesEnd = if (endTime == Long.MaxValue) System.currentTimeMillis() else endTime
+      if (seriesEnd >= end) {
+        shardStats.odpPagedToSeriesEnd.increment()
+        // +1 because the chunk store read excludes the end (chunkid < chunkID(end))
+        TimeRangeChunkScan(start, seriesEnd + 1)
+      } else method
+    case other => other
+  }
+
+  /**
     * Check if ODP is really needed for this partition which is in memory
     * @return Some(scanMethodForCass) if ODP is needed, None if ODP is not needed
     */
@@ -364,7 +393,11 @@ TimeSeriesShard(ref, schemas, storeConfig, numShards, quotaSource, shardNum, buf
                                                   Some(toODP)
                                                 }
                                                 else None
-                                              } else Some(req) // if no chunks ingested yet, read everything from disk
+                                              } else {
+                                                // No chunks in memory: read everything from disk, up to the series
+                                                // end if it has stopped (see pageToSeriesEnd)
+                                                Some(pageToSeriesEnd(partition.partID, req))
+                                              }
         case InMemoryChunkScan            =>  None // Return only in-memory data - ie return none so we never ODP
         case WriteBufferChunkScan         =>  None // Write buffers are always in memory only
       }
