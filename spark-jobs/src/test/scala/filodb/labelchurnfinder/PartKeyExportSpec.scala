@@ -1,6 +1,7 @@
 package filodb.labelchurnfinder
 
 import java.io.File
+import java.sql.Timestamp
 import java.time.Instant
 
 import com.typesafe.config.ConfigFactory
@@ -81,7 +82,8 @@ class PartKeyExportSpec extends AnyFunSpec with Matchers with BeforeAndAfterAll 
     rows.schema.fields.map(f => f.name -> f.dataType.simpleString).toSeq shouldEqual Seq(
       "ws" -> "string", "ns" -> "string", "metric" -> "string", "labels" -> "map<string,string>",
       "start_time" -> "bigint", "end_time" -> "bigint", "mosaic_partition" -> "string",
-      "snapshot_date" -> "date", "snapshot_ts" -> "bigint", "inserted_timestamp" -> "bigint", "region" -> "string")
+      "snapshot_date" -> "date", "snapshot_ts" -> "timestamp", "inserted_timestamp" -> "timestamp",
+      "region" -> "string")
 
     val row = rows.collect().head
     row.getAs[String]("ws") shouldEqual "ws1"
@@ -94,8 +96,8 @@ class PartKeyExportSpec extends AnyFunSpec with Matchers with BeforeAndAfterAll 
     row.getAs[String]("mosaic_partition") shouldEqual "tsdb7"
     // the date is the job start (UTC), not the start of the write that happens after midnight
     row.getAs[java.sql.Date]("snapshot_date") shouldEqual java.sql.Date.valueOf("2025-11-05")
-    row.getAs[Long]("snapshot_ts") shouldEqual snapshotTs
-    row.getAs[Long]("inserted_timestamp") shouldEqual insertedTs
+    row.getAs[Timestamp]("snapshot_ts") shouldEqual new Timestamp(snapshotTs)
+    row.getAs[Timestamp]("inserted_timestamp") shouldEqual new Timestamp(insertedTs)
     row.getAs[String]("region") shouldEqual "us-west-3t"
   }
 }

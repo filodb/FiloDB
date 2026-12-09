@@ -1,6 +1,6 @@
 package filodb.labelchurnfinder
 
-import java.sql.Date
+import java.sql.{Date, Timestamp}
 import java.time.{Instant, ZoneOffset}
 
 import com.typesafe.config.Config
@@ -53,8 +53,8 @@ class PartKeyIcebergExporter(filodbConfig: Config, region: String = sys.env.getO
       col("endTime").alias("end_time"),
       lit(mosaicPartition).alias("mosaic_partition"),
       lit(snapshotDate).alias("snapshot_date"),
-      lit(snapshotTs).alias("snapshot_ts"),
-      lit(insertedTs).alias("inserted_timestamp"),
+      lit(new Timestamp(snapshotTs)).alias("snapshot_ts"),
+      lit(new Timestamp(insertedTs)).alias("inserted_timestamp"),
       lit(region).alias("region"))
   }
 
@@ -92,8 +92,8 @@ class PartKeyIcebergExporter(filodbConfig: Config, region: String = sys.env.getO
        | end_time long,
        | mosaic_partition string,
        | snapshot_date date,
-       | snapshot_ts long,
-       | inserted_timestamp long,
+       | snapshot_ts timestamp,
+       | inserted_timestamp timestamp,
        | region string
        | )
        | USING iceberg
