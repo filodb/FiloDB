@@ -128,6 +128,8 @@ private[filodb] final class NewNodeCoordinatorActor(memStore: TimeSeriesStore,
   private val localShardMaps = new mutable.HashMap[DatasetRef, ShardMapper]
   private val ingestionConfigs = new mutable.HashMap[DatasetRef, IngestionConfig]()
   private val shardStats = new mutable.HashMap[DatasetRef, ShardHealthStats]()
+  // effective ingestion-lag health threshold per dataset; None (or absent) means the check is disabled
+  private val ingestionLagThresholds = new mutable.HashMap[DatasetRef, Option[FiniteDuration]]()
   // last reported set of ingestion-lagged local shards per dataset; used only to log changes
   private val lastLaggedShards = new mutable.HashMap[DatasetRef, Set[Int]]()
 
@@ -163,6 +165,12 @@ private[filodb] final class NewNodeCoordinatorActor(memStore: TimeSeriesStore,
   private def initializeDataset(dataset: Dataset, ingestConfig: IngestionConfig): Unit = {
     logger.info(s"[ClusterV2] Initializing dataset ${dataset.ref}")
     ingestionConfigs.put(dataset.ref, ingestConfig)
+    val lagThreshold = settings.ingestionLagUnhealthyThresholdFor(dataset.ref)
+    ingestionLagThresholds.put(dataset.ref, lagThreshold)
+    logger.info(s"[ClusterV2] Ingestion-lag shard health for dataset=${dataset.ref}: " +
+      lagThreshold.map(t => s"enabled threshold=$t").getOrElse(
+        s"disabled (node enabled=${settings.ingestionLagHealthEnabled} " +
+          s"datasets=${settings.ingestionLagHealthDatasets.mkString(",")})"))
     localShardMaps.put(dataset.ref, new ShardMapper(ingestConfig.numShards))
     shardStats.put(dataset.ref, new ShardHealthStats(dataset.ref))
     clusterDiscovery.registerDatasetForDiscovery(dataset.ref, ingestConfig.numShards)
@@ -212,9 +220,10 @@ private[filodb] final class NewNodeCoordinatorActor(memStore: TimeSeriesStore,
    * Shard status and query routing inside the cluster are not affected.
    */
   private def ingestionLaggedLocalShards(ref: DatasetRef): Set[Int] = {
-    val lagged = (settings.ingestionLagUnhealthyThreshold, memStore) match {
-      case (Some(threshold), ms: TimeSeriesMemStore) =>
-        val thresholdMillis = threshold.toMillis
+    val threshold = ingestionLagThresholds.getOrElse(ref, None)
+    val lagged = (threshold, memStore) match {
+      case (Some(t), ms: TimeSeriesMemStore) =>
+        val thresholdMillis = t.toMillis
         localShardMaps.get(ref).map(_.activeShards()).getOrElse(Set.empty[Int]).filter { shard =>
           ms.getShard(ref, shard).flatMap(_.ingestionLagMillis).exists(_ > thresholdMillis)
         }
@@ -223,7 +232,7 @@ private[filodb] final class NewNodeCoordinatorActor(memStore: TimeSeriesStore,
     shardStats.get(ref).foreach(_.numIngestionLagged.update(lagged.size))
     if (lastLaggedShards.getOrElse(ref, Set.empty[Int]) != lagged) {
       logger.warn(s"[ClusterV2] Ingestion-lagged shards changed for dataset=$ref. Now reporting as unhealthy: " +
-        s"${lagged.toSeq.sorted.mkString(",")} threshold=${settings.ingestionLagUnhealthyThreshold}")
+        s"${lagged.toSeq.sorted.mkString(",")} threshold=$threshold")
       lastLaggedShards.put(ref, lagged)
     }
     lagged

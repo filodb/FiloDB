@@ -18,7 +18,8 @@ does not change, so the query service needs no code change to fail over on lag.
 * Each shard measures its own ingestion lag.
 * `GetShardMapV2` / `statusV2` report a lagged shard as unhealthy (bit = `0`).
 * No change to the response format, and no new node-to-node messages.
-* Off by default. With the feature disabled, behavior is identical to today.
+* Off by default, with a node-level switch and a list of allowed datasets. With the feature disabled, behavior
+  is identical to today.
 
 ## Non-Goals
 
@@ -103,12 +104,19 @@ The `GetShardMap`, `status` and `statusByAddress` APIs, and the `ShardMapper` us
 
 ### Configuration
 
+All settings are in the server config:
+
 ```hocon
 filodb.cluster-discovery {
-  # Unset (default) disables the check.
-  # ingestion-lag-unhealthy-threshold = 1 minute
+  ingestion-lag-health-enabled = false          # node-level switch; default off
+  ingestion-lag-unhealthy-threshold = 1 minute
+  ingestion-lag-health-datasets = []            # dataset names the check applies to, e.g. ["prometheus"]
 }
 ```
+
+The check runs for a dataset only if `ingestion-lag-health-enabled` is true **and** the dataset name is in
+`ingestion-lag-health-datasets`. An empty list means no dataset. The result is resolved once when the dataset is
+initialized and logged at `INFO`. `FilodbSettings.ingestionLagUnhealthyThresholdFor` does the resolution.
 
 Pick a threshold well above normal lag (normally a few seconds) plus any clock skew between gateway and FiloDB
 hosts. Use 1 minute: alerting needs up-to-date data, so a DC whose data is more than a minute old should
@@ -123,7 +131,7 @@ fail over.
 | Active, ingestion stopped completely | unhealthy once `now - lastIngestionTime` exceeds the threshold |
 | Recovering / Assigned / Down / Error | unhealthy, same as today |
 | Downsample cluster | lag ignored |
-| Feature disabled (no threshold) | identical to today |
+| Feature disabled on the node, or dataset not in the allowed list | identical to today |
 
 **Freshness.** Lag is computed at request time on the owning pod, so the query service sees it on its next poll,
 about 10–17s in production. This does not depend on `failure-detection-interval`.
@@ -138,9 +146,9 @@ synthetic data to every shard, so a shard with no fresh data means the producers
 stuck. That is a real reason to fail over to the other DC. A Kafka-backlog check, which would treat an empty
 partition as healthy, was considered and rejected because it would hide exactly this failure.
 
-Clusters without synthetic data (dev, tests) can have idle shards. That is why the check is off by default: the
-threshold is unset in `filodb-defaults.conf`, and no test or dev config sets it. Enable it only where synthetic
-data is emitted.
+Clusters without synthetic data (dev, tests) can have idle shards. That is why the check is off by default:
+`ingestion-lag-health-enabled` is false and `ingestion-lag-health-datasets` is empty in `filodb-defaults.conf`,
+and no test or dev config enables it. List only datasets whose shards receive data continuously.
 
 **Both DCs lagged.** If both DCs report a shard as unhealthy, the query service should keep querying the local DC,
 because stale data is better than no data. Confirm that it does before enabling the feature.
@@ -154,10 +162,11 @@ over minutes, so this should be rare. If it shows up, add a separate "recovered"
 
 ## Rollout
 
-1. Ship the code with the threshold unset. Nothing changes.
+1. Ship the code with `ingestion-lag-health-enabled = false`. Nothing changes.
 2. No new messages and no serialization changes, so mixed-version clusters during a rolling deploy are safe.
 3. Confirm the query service's behavior when both DCs are unhealthy.
-4. Set `ingestion-lag-unhealthy-threshold` on one DC. Watch `num-ingestion-lagged-shards` and the failover rate,
+4. On one DC, set `ingestion-lag-health-enabled = true` and list the participating datasets in
+   `ingestion-lag-health-datasets`. Watch `num-ingestion-lagged-shards` and the failover rate,
    then enable on the rest.
 
 ## Code Touched
@@ -168,7 +177,7 @@ over minutes, so this should be rare. If it shows up, add a separate "recovered"
 | `coordinator/.../ShardStatus.scala` | optional `unhealthyShards` on the bitmap builder and `ShardMapperV2.apply` |
 | `coordinator/.../v2/NewNodeCoordinatorActor.scala` | compute local lagged shards in `GetShardMapV2`, gauge, log |
 | `coordinator/.../ShardHealthStats.scala` | `num-ingestion-lagged-shards` gauge |
-| `coordinator/.../FilodbSettings.scala`, `core/.../filodb-defaults.conf` | threshold setting (unset by default) |
+| `coordinator/.../FilodbSettings.scala`, `core/.../filodb-defaults.conf` | node switch (off by default), threshold, allowed datasets |
 
 ## Tests
 
@@ -176,3 +185,5 @@ over minutes, so this should be rare. If it shows up, add a separate "recovered"
   drops when fresh data arrives.
 * `ShardMapperSpec`: Active shards in `unhealthyShards` get bit `0`, other Active shards keep `1`, and the default
   matches the existing Active-only output.
+* `FiloDBSettingsSpec`: the check applies only when the node switch is on and the dataset is in the allowed
+  list.
