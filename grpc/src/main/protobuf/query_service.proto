@@ -458,6 +458,7 @@ message QueryConfig {
   optional string plannerSelector            = 17;
   map<string,int32> recordContainerOverrides = 18;
   repeated string flightPartitionsDenyList   = 19;
+  repeated string flightPartitionsAllowList  = 20;
 }
 
 enum ChunkScanType {
