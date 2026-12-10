@@ -103,6 +103,38 @@ class TimeSeriesMemStoreSpec extends AnyFunSpec with Matchers with BeforeAndAfte
     shard.ingestionLagMillis.get should be < 60000L
   }
 
+  it("should measure ingestion lag from the start of normal ingestion when no data has arrived") {
+    val memStore = new TimeSeriesMemStore(config, new NullColumnStore, new NullColumnStore, new InMemoryMetaStore())
+    memStore.setup(dataset1.ref, schemas1, 0, TestData.storeConf, 1, TestData.downsampleConf)
+    val shard = memStore.getShardE(dataset1.ref, 0)
+    shard.ingestionLagMillis shouldEqual None
+
+    // normal ingestion starts, but no data arrives (for example, a restart while producers are down)
+    val ingestion = memStore.startIngestion(dataset1.ref, 0, Observable.never, s)
+    try {
+      shard.ingestionStartTime should not equal Long.MinValue
+      shard.ingestionLagMillis.get should be < 60000L
+
+      // as time passes with still no data, the lag keeps growing from the start of ingestion
+      val tenMinutes = 10 * 60 * 1000L
+      shard.ingestionStartTime = System.currentTimeMillis() - tenMinutes
+      shard.ingestionLagMillis.get should be >= tenMinutes
+
+      // once a container arrives, its timestamp is the reference, even if it is older than the start time
+      val twentyMinutes = 2 * tenMinutes
+      val oldData = records(dataset1, multiSeriesData().take(10),
+                            ingestionTimeMillis = System.currentTimeMillis() - twentyMinutes)
+      shard.createFlushTasks(oldData.records)
+      shard.ingestionLagMillis.get should be >= twentyMinutes
+
+      val freshData = records(dataset1, multiSeriesData().take(10), ingestionTimeMillis = System.currentTimeMillis())
+      shard.createFlushTasks(freshData.records)
+      shard.ingestionLagMillis.get should be < 60000L
+    } finally {
+      ingestion.cancel()
+    }
+  }
+
   it("should ingest into multiple series and query across partitions") {
     memStore.setup(dataset1.ref, schemas1, 1, TestData.storeConf, 1, TestData.downsampleConf)
     val data = records(dataset1, linearMultiSeries().take(20))   // 2 records per series x 10 series

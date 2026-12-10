@@ -522,13 +522,24 @@ class TimeSeriesShard(val ref: DatasetRef,
   @volatile private[memstore] var lastIngestionTime = Long.MinValue
 
   /**
+    * Wall-clock time at which normal (live) ingestion started for this shard, or Long.MinValue if it
+    * has not started. Recovery does not update lastIngestionTime, so this is the reference for lag until
+    * the first live container arrives.
+    */
+  @volatile private[memstore] var ingestionStartTime = Long.MinValue
+
+  /**
     * Wall-clock ingestion lag of this shard in millis: how far behind "now" the newest ingested data is.
     * Computed on demand so that it keeps growing if ingestion stalls entirely.
-    * @return None if nothing has been ingested yet
+    *
+    * If no container has been seen since normal ingestion started (for example, a restart while producers
+    * are down), the lag is measured from the start of normal ingestion, so such a shard also turns unhealthy.
+    * @return None if neither data has been ingested nor normal ingestion has started
     */
   def ingestionLagMillis: Option[Long] = {
     val last = lastIngestionTime
-    if (last == Long.MinValue) None else Some(Math.max(0, System.currentTimeMillis() - last))
+    val reference = if (last != Long.MinValue) last else ingestionStartTime
+    if (reference == Long.MinValue) None else Some(Math.max(0, System.currentTimeMillis() - reference))
   }
 
   // Flush groups when ingestion time is observed to cross a time boundary (typically an hour),
@@ -981,6 +992,7 @@ class TimeSeriesShard(val ref: DatasetRef,
   def startIngestion(dataStream: Observable[SomeData],
                      cancelTask: Task[Unit],
                      flushSched: Scheduler): CancelableFuture[Unit] = {
+    ingestionStartTime = System.currentTimeMillis()
     dataStream.flatMap {
       case d: SomeData =>
         // The write buffers for all partitions in a group are switched here, in line with ingestion

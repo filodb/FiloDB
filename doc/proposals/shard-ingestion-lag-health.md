@@ -61,15 +61,26 @@ stalls. That is why the health check computes lag on demand instead of reading t
 
 ```scala
 @volatile private[memstore] var lastIngestionTime = Long.MinValue
+@volatile private[memstore] var ingestionStartTime = Long.MinValue   // set in startIngestion
 
 def ingestionLagMillis: Option[Long] = {
   val last = lastIngestionTime
-  if (last == Long.MinValue) None else Some(Math.max(0, System.currentTimeMillis() - last))
+  val reference = if (last != Long.MinValue) last else ingestionStartTime
+  if (reference == Long.MinValue) None else Some(Math.max(0, System.currentTimeMillis() - reference))
 }
 ```
 
-The field is now `@volatile` because the health check reads it from the coordinator actor thread. `None` means
-nothing has been ingested yet. Such a shard is not Active, so it is never counted as lagged.
+Both fields are `@volatile` because the health check reads them from the coordinator actor thread.
+
+`lastIngestionTime` is only updated in `createFlushTasks`, which runs in the normal (live) ingestion path.
+Recovery replays Kafka through `createDataRecoveryObservable`, which does not update it. Without a fallback, a
+shard restarted while producers are down would become Active with `lastIngestionTime` unset and report healthy
+indefinitely. So until the first live container arrives, the lag is measured from the start of normal ingestion
+(`ingestionStartTime`, set in `TimeSeriesShard.startIngestion`). The start of normal ingestion is used instead of
+shard creation, because recovery can take minutes and every restart would otherwise turn briefly unhealthy. Once
+a container arrives, its timestamp is the only reference, even if it is older than the start time.
+
+`None` means normal ingestion has not started. Such a shard is not Active, so it is never counted as lagged.
 
 ### 2. Node: clear the bit for its own lagged shards
 
@@ -129,6 +140,7 @@ fail over.
 | Active, lag below threshold | healthy (`1`) |
 | Active, lag above threshold (Kafka backlog, slow ingestion) | unhealthy (`0`) |
 | Active, ingestion stopped completely | unhealthy once `now - lastIngestionTime` exceeds the threshold |
+| Restarted while producers are down (no live data since ingestion started) | unhealthy once `now - ingestionStartTime` exceeds the threshold |
 | Recovering / Assigned / Down / Error | unhealthy, same as today |
 | Downsample cluster | lag ignored |
 | Feature disabled on the node, or dataset not in the allowed list | identical to today |
@@ -173,7 +185,7 @@ over minutes, so this should be rare. If it shows up, add a separate "recovered"
 
 | File | Change |
 |---|---|
-| `core/.../memstore/TimeSeriesShard.scala` | `@volatile` on `lastIngestionTime`, add `ingestionLagMillis` |
+| `core/.../memstore/TimeSeriesShard.scala` | `@volatile` on `lastIngestionTime`, add `ingestionStartTime` and `ingestionLagMillis` |
 | `coordinator/.../ShardStatus.scala` | optional `unhealthyShards` on the bitmap builder and `ShardMapperV2.apply` |
 | `coordinator/.../v2/NewNodeCoordinatorActor.scala` | compute local lagged shards in `GetShardMapV2`, gauge, log |
 | `coordinator/.../ShardHealthStats.scala` | `num-ingestion-lagged-shards` gauge |
