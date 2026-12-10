@@ -100,8 +100,10 @@ extends RawToPartitionMaker with StrictLogging {
             val blocksNeeded = Math.ceil(estimatedBytesNeeded.toDouble / blockManager.blockSizeInBytes).toInt
             val chunkPtrs = new ArrayBuffer[BinaryVectorPtr](rawVectors.length)
             var metaAddr: Long = 0
-            var shouldSkipChunk = false
-            memFactory.synchronized {
+            // Chunks are paged newest first. Once one is skipped, skip the older ones too: loading them would
+            // leave a gap in memory that later queries can't see and won't page in (odp-gap-free-paging-enabled)
+            var shouldSkipChunk = chunksSkippedDueToMemory > 0 && tsShard.odpGapFreePaging
+            if (!shouldSkipChunk) memFactory.synchronized {
               // Check availability INSIDE synchronized block for thread safety
               val freeBlocks = blockManager.numFreeBlocks
               // Check if we have enough memory (with safety margin)
