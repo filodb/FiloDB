@@ -312,6 +312,10 @@ class TimeSeriesShard(val ref: DatasetRef,
   // Configuration to enable/disable real-time publishing of index updates for downstream consumers.
   private val partKeyUpdatesPublishingEnabled = filodbConfig.getBoolean("memstore.index-updates-publishing-enabled")
 
+  // Keeps on-demand paging from leaving gaps in a partition's in-memory chunks (see OnDemandPagingShard.pageUntilNow
+  // and DemandPagedChunkStore.populateRawChunks)
+  private[memstore] val odpGapFreePaging = filodbConfig.getBoolean("memstore.odp-gap-free-paging-enabled")
+
   /**
    * Billable cardinality counts are updated according to the multipliers returned here.
    * For example: if one prom-histogram series maps to 25 "billable" series per "physical"

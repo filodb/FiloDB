@@ -149,6 +149,8 @@ TimeSeriesShard(ref, schemas, storeConfig, numShards, quotaSource, shardNum, buf
                               querySession: QuerySession): Observable[ReadablePartition] = {
 
     capDataScannedPerShardCheck(partLookupRes, colIds, querySession.qContext, querySession.warnings)
+    // Read once per query: partitions with no chunks in memory are paged up to now (see pageUntilNow)
+    val now = System.currentTimeMillis()
 
     // For now, always read every data column.
     // 1. We don't have a good way to update just some columns of a chunkset for ODP
@@ -166,7 +168,7 @@ TimeSeriesShard(ref, schemas, storeConfig, numShards, quotaSource, shardNum, buf
     partLookupRes.partIdsMemTimeGap.foreach { case (pId, startTime) =>
       val p = partitions.get(pId)
       if (p != null) {
-        val odpChunkScan = chunksToODP(p, partLookupRes.chunkMethod, pagingEnabled, startTime)
+        val odpChunkScan = chunksToODP(p, partLookupRes.chunkMethod, pagingEnabled, startTime, now)
         odpChunkScan.foreach { rawChunkMethod =>
           pagingMethods += rawChunkMethod // TODO: really determine range for all partitions
           partKeyBytesToPage += p.partKeyBytes
@@ -191,7 +193,7 @@ TimeSeriesShard(ref, schemas, storeConfig, numShards, quotaSource, shardNum, buf
     val result = Observable.fromIteratorUnsafe(noOdpPartitions) ++ {
       if (storeConfig.multiPartitionODP) {
         Observable.fromTask(odpPartTask(partIdsNotInMemory, partKeyBytesToPage, pagingMethods,
-                                        partLookupRes.chunkMethod)).flatMap { odpParts =>
+                                        partLookupRes.chunkMethod, now)).flatMap { odpParts =>
           val multiPart = MultiPartitionScan(partKeyBytesToPage.toSeq, shardNum)
           if (partKeyBytesToPage.nonEmpty) {
             val span = startODPSpan()
@@ -218,7 +220,7 @@ TimeSeriesShard(ref, schemas, storeConfig, numShards, quotaSource, shardNum, buf
         }
       } else {
         Observable.fromTask(odpPartTask(partIdsNotInMemory, partKeyBytesToPage, pagingMethods,
-                                        partLookupRes.chunkMethod)).flatMap { odpParts =>
+                                        partLookupRes.chunkMethod, now)).flatMap { odpParts =>
           assertThreadName(QuerySchedName)
           logger.debug(s"Finished creating full ODP partitions ${odpParts.map(_.partID)}")
           if(logger.underlying.isDebugEnabled) {
@@ -266,12 +268,13 @@ TimeSeriesShard(ref, schemas, storeConfig, numShards, quotaSource, shardNum, buf
   // 3. Deal with partitions no longer in memory but still indexed in Lucene.
   //    Basically we need to create TSPartitions for them in the ingest thread -- if there's enough memory
   private def odpPartTask(partIdsNotInMemory: Buffer[Int], partKeyBytesToPage: ArrayBuffer[Array[Byte]],
-                          pagingMethods: ArrayBuffer[ChunkScanMethod], chunkMethod: ChunkScanMethod) =
+                          pagingMethods: ArrayBuffer[ChunkScanMethod], chunkMethod: ChunkScanMethod, now: Long) =
   if (partIdsNotInMemory.nonEmpty) {
+    val pagingMethod = pageUntilNow(chunkMethod, now)
     createODPPartitionsTask(partIdsNotInMemory, { case (pId, pkBytes) =>
       partKeyBytesToPage += pkBytes
-      pagingMethods += chunkMethod
-      logger.debug(s"Finished creating part for full odp. Now need to page partId=$pId chunkMethod=$chunkMethod")
+      pagingMethods += pagingMethod
+      logger.debug(s"Finished creating part for full odp. Now need to page partId=$pId chunkMethod=$pagingMethod")
       shardStats.partitionsRestored.increment()
     }).executeOn(ingestSched).asyncBoundary
     // asyncBoundary above will cause subsequent map operations to run on designated scheduler for task or observable
@@ -339,13 +342,30 @@ TimeSeriesShard(ref, schemas, storeConfig, numShards, quotaSource, shardNum, buf
   }
 
   /**
+   * Range to page in for a partition that has no chunks in memory: from the query start up to now.
+   *
+   * Once a partition has chunks in memory, chunksToODP only pages [queryStart, earliestTime) and assumes memory
+   * holds everything after that. So a partition with no chunks must be paged up to its newest data on disk, not
+   * just up to the query end, or later queries past that end will never page the rest. That covers a series that
+   * stopped ingesting, and one recovered as ingesting at restart that hasn't ingested since (ingestion only appends
+   * newer chunks). Paging up to now reads the same chunks as paging up to the series end, without an index lookup.
+   * Controlled by memstore.odp-gap-free-paging-enabled.
+   */
+  private[memstore] def pageUntilNow(method: ChunkScanMethod, now: Long): ChunkScanMethod = method match {
+    // +1 because the chunk store read excludes the end (chunkid < chunkID(end))
+    case TimeRangeChunkScan(start, end) if odpGapFreePaging && end <= now => TimeRangeChunkScan(start, now + 1)
+    case other                                                            => other
+  }
+
+  /**
     * Check if ODP is really needed for this partition which is in memory
     * @return Some(scanMethodForCass) if ODP is needed, None if ODP is not needed
     */
   private def chunksToODP(partition: ReadablePartition,
                           method: ChunkScanMethod,
                           enabled: Boolean,
-                          partStartTime: Long): Option[ChunkScanMethod] = {
+                          partStartTime: Long,
+                          now: Long): Option[ChunkScanMethod] = {
     if (enabled) {
       method match {
         // For now, allChunkScan will always load from disk.  This is almost never used, and without an index we have
@@ -364,7 +384,11 @@ TimeSeriesShard(ref, schemas, storeConfig, numShards, quotaSource, shardNum, buf
                                                   Some(toODP)
                                                 }
                                                 else None
-                                              } else Some(req) // if no chunks ingested yet, read everything from disk
+                                              } else {
+                                                // No chunks in memory: read everything from disk, up to now
+                                                // (see pageUntilNow)
+                                                Some(pageUntilNow(req, now))
+                                              }
         case InMemoryChunkScan            =>  None // Return only in-memory data - ie return none so we never ODP
         case WriteBufferChunkScan         =>  None // Write buffers are always in memory only
       }
