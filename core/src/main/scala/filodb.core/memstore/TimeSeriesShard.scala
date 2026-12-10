@@ -99,7 +99,6 @@ class TimeSeriesShardStats(dataset: DatasetRef, shardNum: Int) {
   val purgedPartitionsFromIndex = FilodbMetrics.counter("memstore-partitions-purged-index", tags)
   val purgePartitionTimeMs = FilodbMetrics.timeCounter("memstore-partitions-purge-time-ms", TimeUnit.MILLISECONDS, tags)
   val partitionsRestored = FilodbMetrics.counter("memstore-partitions-paged-restored", tags)
-  val odpPagedToSeriesEnd = FilodbMetrics.counter("memstore-odp-paged-to-series-end", tags)
   val chunkIdsEvicted = FilodbMetrics.counter("memstore-chunkids-evicted", tags)
   val partitionsEvicted = FilodbMetrics.counter("memstore-partitions-evicted", tags)
   val queryTimeRangeMins = FilodbMetrics.histogram("query-time-range-minutes", tags)
@@ -313,7 +312,7 @@ class TimeSeriesShard(val ref: DatasetRef,
   // Configuration to enable/disable real-time publishing of index updates for downstream consumers.
   private val partKeyUpdatesPublishingEnabled = filodbConfig.getBoolean("memstore.index-updates-publishing-enabled")
 
-  // Keeps on-demand paging from leaving gaps in a partition's in-memory chunks (see OnDemandPagingShard.pageToSeriesEnd
+  // Keeps on-demand paging from leaving gaps in a partition's in-memory chunks (see OnDemandPagingShard.pageUntilNow
   // and DemandPagedChunkStore.populateRawChunks)
   private[memstore] val odpGapFreePaging = filodbConfig.getBoolean("memstore.odp-gap-free-paging-enabled")
 

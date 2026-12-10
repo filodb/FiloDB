@@ -151,19 +151,27 @@ class OnDemandPagingGapFreeSpec extends AnyFunSpec with Matchers with BeforeAndA
 
   private def samplesBetween(start: Long, end: Long): Int = ((end - start) / sampleStep + 1).toInt
 
+  /** Asserts the only chunk store read went from `start` up to now, i.e. past `queriedAt`. */
+  private def assertPagedUntilNow(start: Long, queriedAt: Long): Unit = {
+    val List(TimeRangeChunkScan(readStart, readEnd)) = colStore.readRanges.asScala.toList
+    readStart shouldEqual start
+    readEnd should be > queriedAt
+  }
+
   // First query ends mid-chunk (chunks start every 10m here), so it is unaffected by where chunk boundaries fall
   private val (firstStart, firstEnd) = (T0, T0 + 25.minutes.toMillis)
   private val (laterStart, laterEnd) = (T0 + 120.minutes.toMillis, T0 + 150.minutes.toMillis)
 
-  it("should page a stopped series up to its end when it is not in memory (e.g. evicted or after restart)") {
+  it("should page a stopped series up to now when it is not in memory (e.g. evicted or after restart)") {
     val shard = ingestAndStopSet1()
     shard.evictPartitions(1) shouldEqual true
     Option(shard.partitions.get(0)) shouldEqual None
     colStore.readRanges.clear()
 
     // Historical query ending well before the series stopped
+    val queriedAt = System.currentTimeMillis()
     queryRows(firstStart, firstEnd) shouldEqual samplesBetween(firstStart, firstEnd)
-    colStore.readRanges.asScala.toList shouldEqual List(TimeRangeChunkScan(firstStart, seriesEnd + 1))
+    assertPagedUntilNow(firstStart, queriedAt)
     shard.evictableOdpPartIds.size shouldEqual 1
     shard.partitions.get(0).timestampOfLatestSample shouldEqual seriesEnd
 
@@ -172,31 +180,32 @@ class OnDemandPagingGapFreeSpec extends AnyFunSpec with Matchers with BeforeAndA
     colStore.readRanges.size shouldEqual 1
   }
 
-  it("should page a stopped series up to its end when its partition is in memory without chunks") {
+  it("should page a stopped series up to now when its partition is in memory without chunks") {
     val shard = ingestAndStopSet1()
     val part = shard.partitions.get(0)
     part.removeChunksAt(Long.MaxValue)      // e.g. all its blocks were reclaimed
     part.numChunks shouldEqual 0
     colStore.readRanges.clear()
 
+    val queriedAt = System.currentTimeMillis()
     queryRows(firstStart, firstEnd) shouldEqual samplesBetween(firstStart, firstEnd)
-    colStore.readRanges.asScala.toList shouldEqual List(TimeRangeChunkScan(firstStart, seriesEnd + 1))
+    assertPagedUntilNow(firstStart, queriedAt)
 
     queryRows(laterStart, laterEnd) shouldEqual samplesBetween(laterStart, laterEnd)
     colStore.readRanges.size shouldEqual 1
   }
 
-  it("should keep the query range when the query already ends after the series stopped") {
+  it("should keep the query range when the query ends after now") {
     val shard = ingestAndStopSet1()
     shard.evictPartitions(1) shouldEqual true
     colStore.readRanges.clear()
 
-    val queryEnd = seriesEnd + 2.hours.toMillis
+    val queryEnd = System.currentTimeMillis() + 1.hour.toMillis
     queryRows(T0, queryEnd) shouldEqual numSamples
     colStore.readRanges.asScala.toList shouldEqual List(TimeRangeChunkScan(T0, queryEnd))
   }
 
-  it("should page a series the index marks as ingesting up to now when it has no chunks in memory") {
+  it("should page a series recovered as ingesting up to now when it has no chunks in memory") {
     val shard = ingestAndStopSet1()
     // Set2 (partId 1) is ingesting. With its chunks dropped it looks like a series recovered from the index at
     // restart that has not ingested since: in memory, ingesting, no chunks, index endTime Long.MaxValue.
@@ -209,9 +218,7 @@ class OnDemandPagingGapFreeSpec extends AnyFunSpec with Matchers with BeforeAndA
 
     val queriedAt = System.currentTimeMillis()
     queryRows(set2Start, set2Start + 5.minutes.toMillis, set2) shouldEqual 6
-    val List(TimeRangeChunkScan(start, end)) = colStore.readRanges.asScala.toList
-    start shouldEqual set2Start
-    end should be > queriedAt
+    assertPagedUntilNow(set2Start, queriedAt)
 
     queryRows(set2Start + 20.minutes.toMillis, set2Start + 25.minutes.toMillis, set2) shouldEqual 6
     colStore.readRanges.size shouldEqual 1
@@ -252,7 +259,7 @@ class OnDemandPagingGapFreeSpec extends AnyFunSpec with Matchers with BeforeAndA
       queryRows(firstStart, firstEnd, memStore = flagOffStore) shouldEqual samplesBetween(firstStart, firstEnd)
       colStore.readRanges.asScala.toList shouldEqual List(TimeRangeChunkScan(firstStart, firstEnd))
       val method = TimeRangeChunkScan(firstStart, firstEnd)
-      shard.asInstanceOf[OnDemandPagingShard].pageToSeriesEnd(0, method) shouldEqual method
+      shard.asInstanceOf[OnDemandPagingShard].pageUntilNow(method, System.currentTimeMillis()) shouldEqual method
     } finally flagOffStore.shutdown()
   }
 }
