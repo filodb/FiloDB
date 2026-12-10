@@ -36,6 +36,19 @@ class ProtoConvertersSpec extends AnyFunSpec with Matchers {
 
   val inProcessDispatcher = InProcessPlanDispatcher(QueryConfig.unitTestingQueryConfig)
 
+  it("should convert QueryConfig flight partition allow and deny lists to proto and back") {
+    val qc = QueryConfig.unitTestingQueryConfig.copy(
+      grpcPartitionsDenyList = Set("cellx"),
+      flightPartitionsDenyList = Set("*"),
+      flightPartitionsAllowList = Set("cella", "cellb"))
+    val roundTripped = qc.toProto.fromProto
+    roundTripped.grpcPartitionsDenyList shouldEqual Set("cellx")
+    roundTripped.flightPartitionsDenyList shouldEqual Set("*")
+    roundTripped.flightPartitionsAllowList shouldEqual Set("cella", "cellb")
+    roundTripped.isFlightEnabledForPartition("CellA") shouldEqual true
+    roundTripped.isFlightEnabledForPartition("cellc") shouldEqual false
+  }
+
   it("should convert LabelCardinalityExec to proto and back") {
 
     val shardPartKeyLabelValues = Seq(

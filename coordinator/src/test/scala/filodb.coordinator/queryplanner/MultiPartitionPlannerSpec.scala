@@ -1563,6 +1563,37 @@ class MultiPartitionPlannerSpec extends AnyFunSpec with Matchers with PlanValida
     execPlan.asInstanceOf[PromQLFlightRemoteExec].plannerSelector shouldEqual "plannerSelector"
   }
 
+  it ("should use flight only for allow-listed partitions when flight deny list is *") {
+    def partitions(timeRange: TimeRange): List[PartitionAssignment] = List(PartitionAssignment("remote", "remote-url",
+      TimeRange(timeRange.startMs, timeRange.endMs), grpcEndPoint = Some("grpcEndpoint"), workUnit = "testWorkUnit"))
+
+    val partitionLocationProvider = new PartitionLocationProvider {
+      override def getPartitions(routingKey: Map[String, String], timeRange: TimeRange): List[PartitionAssignment] =
+        partitions(timeRange)
+
+      override def getMetadataPartitions(nonMetricShardKeyFilters: Seq[ColumnFilter], timeRange: TimeRange): List[PartitionAssignment] =
+        partitions(timeRange)
+    }
+
+    val query = "test1{job = \"app\"} + test2{job = \"app\"}"
+    def materialize(qc: QueryConfig): ExecPlan = {
+      val engine = new MultiPartitionPlanner(partitionLocationProvider, localPlanner, "local", dataset, qc, false)
+      val lp = Parser.queryRangeToLogicalPlan(query, TimeStepParams(1000, 100, 10000))
+      engine.materialize(lp, QueryContext(origQueryParams = PromQlQueryParams(query, 1000, 100, 10000),
+        plannerParams = PlannerParams(processMultiPartition = true)))
+    }
+
+    // partition is allow-listed (allow list is lower-cased at parse time, partition name matched case insensitively)
+    materialize(queryConfig.copy(flightPartitionsDenyList = Set("*"), flightPartitionsAllowList = Set("remote")))
+      .isInstanceOf[PromQLFlightRemoteExec] shouldEqual true
+    // allow list also overrides an explicit deny by name
+    materialize(queryConfig.copy(flightPartitionsDenyList = Set("remote"), flightPartitionsAllowList = Set("remote")))
+      .isInstanceOf[PromQLFlightRemoteExec] shouldEqual true
+    // partition not allow-listed falls back to gRPC
+    materialize(queryConfig.copy(flightPartitionsDenyList = Set("*"), flightPartitionsAllowList = Set("other")))
+      .isInstanceOf[PromQLGrpcRemoteExec] shouldEqual true
+  }
+
 
   it ("should generate Exec plan for Metadata query without shardkey") {
     def partitions(timeRange: TimeRange): List[PartitionAssignment] =
