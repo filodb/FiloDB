@@ -1379,9 +1379,13 @@ class TimeSeriesShard(val ref: DatasetRef,
    */
   def createFlushTasks(container: RecordContainer): Seq[Task[Response]] = {
     val tasks = new ArrayBuffer[Task[Response]]()
+    val currentTime = System.currentTimeMillis()
 
     var oldTimestamp = lastIngestionTime
-    val ingestionTime = Math.max(oldTimestamp, container.timestamp) // monotonic clock
+    // Monotonic clock. The container timestamp is capped at this host's clock: a container from a gateway
+    // whose clock runs ahead would otherwise pin lastIngestionTime in the future, hiding ingestion lag
+    // (see ingestionLagMillis) and triggering flushes early, until real time catches up.
+    val ingestionTime = Math.max(oldTimestamp, Math.min(container.timestamp, currentTime))
     var newTimestamp = ingestionTime
 
     if (newTimestamp > oldTimestamp && oldTimestamp != Long.MinValue) {
@@ -1411,8 +1415,6 @@ class TimeSeriesShard(val ref: DatasetRef,
       }
     }
 
-    val currentTime = System.currentTimeMillis()
-
     // Account for clock skew, otherwise exceptions are thrown when negative latencies are recorded.
     val ingestionPipelineLatency = currentTime - container.timestamp
     shardStats.ingestionPipelineLatency.record(Math.max(0, ingestionPipelineLatency))
@@ -1441,10 +1443,8 @@ class TimeSeriesShard(val ref: DatasetRef,
           s" containerTimestamp=${container.timestamp} numRecords=${container.numRecords} offset = ${this._offset}")
       }
 
-      // Account for clock skew, otherwise exceptions are thrown when negative latencies are recorded.
-      // ingestionTime is _probably_ less likely to occur after currentTime than container.timestamp
-      //   (given that it's the result of the  Math.max() above). If really needed, it can get the same
-      //   two-metric treatment as ingestionPipelineLatency.
+      // Container timestamps are capped at currentTime above. The guard covers this host's clock stepping
+      // backwards, which can leave the previous lastIngestionTime ahead of currentTime.
       shardStats.ingestionClockDelay.update(Math.max(0, currentTime - ingestionTime))
     }
 

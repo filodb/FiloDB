@@ -103,6 +103,24 @@ class TimeSeriesMemStoreSpec extends AnyFunSpec with Matchers with BeforeAndAfte
     shard.ingestionLagMillis.get should be < 60000L
   }
 
+  it("should cap container timestamps from a gateway whose clock runs ahead at the local clock") {
+    val memStore = new TimeSeriesMemStore(config, new NullColumnStore, new NullColumnStore, new InMemoryMetaStore())
+    memStore.setup(dataset1.ref, schemas1, 0, TestData.storeConf, 1, TestData.downsampleConf)
+    val shard = memStore.getShardE(dataset1.ref, 0)
+
+    val tenMinutes = 10 * 60 * 1000L
+    val futureData = records(dataset1, multiSeriesData().take(10),
+                             ingestionTimeMillis = System.currentTimeMillis() + tenMinutes)
+    shard.createFlushTasks(futureData.records)
+    val afterFuture = System.currentTimeMillis()
+
+    // lastIngestionTime is not pinned in the future, so lag starts growing as soon as ingestion stops,
+    // instead of reading 0 for the next ten minutes
+    shard.lastIngestionTime should be <= afterFuture
+    shard.lastIngestionTime should be > afterFuture - 60000
+    shard.ingestionLagMillis.get should be < 60000L
+  }
+
   it("should measure ingestion lag from the start of normal ingestion when no data has arrived") {
     val memStore = new TimeSeriesMemStore(config, new NullColumnStore, new NullColumnStore, new InMemoryMetaStore())
     memStore.setup(dataset1.ref, schemas1, 0, TestData.storeConf, 1, TestData.downsampleConf)
