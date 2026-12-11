@@ -24,6 +24,8 @@ class ShardHealthStats(ref: DatasetRef,
   val numError = FilodbMetrics.gauge(s"num-error-shards", Map("dataset" -> ref.toString))
   val numStopped = FilodbMetrics.gauge(s"num-stopped-shards", Map("dataset" -> ref.toString))
   val numDown = FilodbMetrics.gauge(s"num-down-shards", Map("dataset" -> ref.toString))
+  // Active shards owned by this node that are reported unhealthy in statusV2 because of ingestion lag
+  val numIngestionLagged = FilodbMetrics.gauge(s"num-ingestion-lagged-shards", Map("dataset" -> ref.toString))
   val numErrorReassignmentsDone = FilodbMetrics.counter(s"num-error-reassignments-done", Map("dataset" -> ref.toString))
   val numErrorReassignmentsSkipped = FilodbMetrics.counter(s"num-error-reassignments-skipped",
                                                            Map("dataset" -> ref.toString))
@@ -50,5 +52,6 @@ class ShardHealthStats(ref: DatasetRef,
      numError.update(0)
      numStopped.update(0)
      numDown.update(0)
+     numIngestionLagged.update(0)
    }
 }
