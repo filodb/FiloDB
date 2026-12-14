@@ -64,21 +64,17 @@ class PartKeyIcebergExporter(filodbConfig: Config, region: String = sys.env.getO
    */
   def exportPartKeys(spark: SparkSession, partKeys: Dataset[PartKeyRow], snapshotTs: Long): Unit = {
     require(basePath.nonEmpty, s"filodb.$exportConfigPath.base-path must be set when the export is enabled")
-    import partKeys.sparkSession.implicits._
-    val workspaces = partKeys.select("ws").as[String].distinct().collect()
-      .filter(ws => workspacePatterns.exists(_.matcher(ws).matches))
-    logger.info(s"Exporting partKeys to Iceberg for ${workspaces.length} workspaces, " +
+    logger.info(s"Exporting partKeys to Iceberg for workspaces matching ${workspacePatterns.mkString(", ")}, " +
       s"mosaicPartition=$mosaicPartition")
-    if (workspaces.nonEmpty) {
-      spark.sql(s"CREATE DATABASE IF NOT EXISTS $catalog.$database")
-      spark.sql(sqlCreateTable)
-      exportRows(partKeys, snapshotTs, System.currentTimeMillis())
-        .filter(col("ws").isin(workspaces: _*))
-        .sortWithinPartitions("ws")
-        .writeTo(s"$catalog.$database.$table")
-        .option("distribution-mode", "none")
-        .overwritePartitions()
-    }
+    spark.sql(s"CREATE DATABASE IF NOT EXISTS $catalog.$database")
+    spark.sql(sqlCreateTable)
+    val patterns = workspacePatterns // local val, so that the closure does not capture this exporter
+    exportRows(partKeys.filter(pk => patterns.exists(_.matcher(pk.ws).matches)), snapshotTs,
+      System.currentTimeMillis())
+      .sortWithinPartitions("ws")
+      .writeTo(s"$catalog.$database.$table")
+      .option("distribution-mode", "none")
+      .overwritePartitions()
   }
 
   private def sqlCreateTable =
