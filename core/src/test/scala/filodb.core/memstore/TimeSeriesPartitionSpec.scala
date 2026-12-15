@@ -280,16 +280,21 @@ class TimeSeriesPartitionSpec extends MemFactoryCleanupTest with ScalaFutures {
     part.numChunks shouldEqual 2
     part.appendingChunkLen shouldEqual 1
 
+    // Wait for the flush: it needs the exclusive lock to put the encoded chunkset, and must not outlive this test.
+    flushFut.futureValue
+
     // Flushed chunk:  initTS -> initTS + 9000 (1000 ms per tick)
     // Read from flushed chunk only
     val readIt = part.timeRangeRows(TimeRangeChunkScan(initTS, initTS + 9000), Array(0, 1)).map(_.getDouble(1))
     readIt.toBuffer shouldEqual minData.take(10)
 
+    // Not fully iterated, so it must be closed to release its shared lock.
     val infos1 = part.infos(initTS, initTS + 9000)
     infos1.hasNext shouldEqual true
     val info1 = infos1.nextInfo
     info1.numRows shouldEqual 10
     info1.startTime shouldEqual initTS
+    infos1.close()
 
     val readIt2 = part.timeRangeRows(TimeRangeChunkScan(initTS + 1000, initTS + 7000), Array(0, 1)).map(_.getDouble(1))
     readIt2.toBuffer shouldEqual minData.drop(1).take(7)
