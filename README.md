@@ -14,7 +14,7 @@ Distributed, Prometheus-compatible, real-time, in-memory, massively scalable, mu
 /_/   /_/_/\____/_____/_____/  
 ```
 
-![](Dantat.jpg)
+![](Dantat.j
 
 <!-- START doctoc generated TOC please keep comment here to allow auto update -->
 <!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
