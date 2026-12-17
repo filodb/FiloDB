@@ -194,9 +194,9 @@ object BlockMemFactory {
   // but it's easier than retrofitting this class to support safe memory ownership.
   val USED_THRESHOLD_NANOS = 1.minute.toNanos
 
-  // Every allocation starts on an 8-byte boundary. Vector headers are updated with atomic adds
-  // (see BinaryVector.incNumBytes). If a 4-byte header straddles a 64-byte cache line, each atomic
-  // add becomes a split lock, which is orders of magnitude slower on x86. Blocks themselves are
+  // Every allocation starts on an 8-byte boundary. Vector headers are 4-byte words that are updated
+  // on every append (see BinaryVector.incNumBytes). A 4-byte word on a 4-byte boundary never straddles
+  // a 64-byte cache line, so each update stays a single-line store. Blocks themselves are
   // page aligned, so aligning the address inside the block is enough.
   val AllocationAlignment = 8
 
