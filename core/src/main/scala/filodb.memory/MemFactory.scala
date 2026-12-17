@@ -193,6 +193,16 @@ object BlockMemFactory {
   // metadata to the block is quick. In practice, a few microseconds. Not an ideal solution,
   // but it's easier than retrofitting this class to support safe memory ownership.
   val USED_THRESHOLD_NANOS = 1.minute.toNanos
+
+  // Every allocation starts on an 8-byte boundary. Vector headers are updated with atomic adds
+  // (see BinaryVector.incNumBytes). If a 4-byte header straddles a 64-byte cache line, each atomic
+  // add becomes a split lock, which is orders of magnitude slower on x86. Blocks themselves are
+  // page aligned, so aligning the address inside the block is enough.
+  val AllocationAlignment = 8
+
+  def alignUp(addr: Long): Long = (addr + AllocationAlignment - 1) & ~(AllocationAlignment - 1).toLong
+
+  def alignmentPad(addr: Long): Int = (alignUp(addr) - addr).toInt
 }
 
 /**
@@ -359,11 +369,13 @@ class BlockMemFactory(blockStore: BlockManager,
     */
   def allocateOffheap(size: Int, zero: Boolean = false): BinaryRegion.NativePointer = synchronized {
     require(!zero, "BlockMemFactory cannot zero memory at allocation")
-    val block = ensureCapacity(size + metadataAllocSize + 2)
-    val preAllocationPosition = block.position()
-    val newAddress = block.address + preAllocationPosition
-    val postAllocationPosition = preAllocationPosition + size
-    block.position(postAllocationPosition)
+    // Reserve the alignment padding the current block needs. If ensureCapacity moves to a new
+    // block, that block starts page aligned, so its padding is 0 and the reservation still holds.
+    val current = accessCurrentBlock()
+    val pad = BlockMemFactory.alignmentPad(current.address + current.position())
+    val block = ensureCapacity(size + pad + metadataAllocSize + 2)
+    val newAddress = BlockMemFactory.alignUp(block.address + block.position())
+    block.position((newAddress - block.address).toInt + size)
     newAddress
   }
 
