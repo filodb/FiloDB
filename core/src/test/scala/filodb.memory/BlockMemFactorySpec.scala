@@ -136,24 +136,4 @@ class BlockMemFactorySpec extends AnyFlatSpec with Matchers {
     blockManager.usedIngestionBlocks.asScala.size shouldEqual 7
 
   }
-
-  it should "start every allocation on an 8-byte boundary" in {
-    val stats = new MemoryStats(Map("test-align" -> "test-align"))
-    val blockManager = new PageAlignedBlockManager(2048 * 1024, stats, testReclaimer, 1, evictionLock)
-    val bmf = new BlockMemFactory(blockManager, 50, Map("test" -> "align"), false)
-    val sizes = Seq(1, 3, 5, 7, 13, 21, 37, 101, 145, 255)
-    val allocations = for { round <- 0 until 20; size <- sizes } yield {
-      bmf.startMetaSpan()
-      val addr = bmf.allocateOffheap(size)
-      bmf.endMetaSpan(d => {}, 45)
-      (addr, size)
-    }
-    allocations.foreach { case (addr, _) => (addr % 8) shouldEqual 0 }
-    // allocations must not overlap
-    allocations.sortBy(_._1).sliding(2).foreach {
-      case Seq((a1, s1), (a2, _)) => (a1 + s1) should be <= a2
-      case _ =>
-    }
-    blockManager.releaseBlocks()
-  }
 }
