@@ -48,9 +48,9 @@ class DownsamplableOnDemandPagingShard (
 
   override def writeDirtyPartKeys(flushGroup: FlushGroup): Future[Response] = {
     val rawResponse : Future[Response] = super.writeDirtyPartKeys(flushGroup)
+    val numPartKeys = numDirtyPartKeys(flushGroup)
     val partKeyRecords: Iterator[filodb.core.store.PartKeyRecord] =
-      InMemPartitionIterator2(flushGroup.dirtyPartsToFlush)
-        .map(toPartKeyRecord)
+      dirtyPartKeyRecords(flushGroup)
         .flatMap(
           rawPartKeyRecord => {
             val dsPartKey : Option[Array[Byte]] = RecordBuilder.buildDownsamplePartKey(
@@ -67,10 +67,10 @@ class DownsamplableOnDemandPagingShard (
     val downsampleResponse : Future[Response] = downsampleStore.writePartKeys(
       dsDatasetRef, shardNum, Observable.fromIteratorUnsafe(partKeyRecords), downsampleTTLSeconds, updateHour, false
     ).map { resp =>
-      if (flushGroup.dirtyPartsToFlush.length > 0) {
-        logger.info(s"Finished flush of partKeys to downsample numPartKeys=${flushGroup.dirtyPartsToFlush.length}" +
+      if (numPartKeys > 0) {
+        logger.info(s"Finished flush of partKeys to downsample numPartKeys=$numPartKeys" +
           s" resp=$resp for dataset=$ref shard=$shardNum")
-        shardStats.numDirtyDownsamplePartKeysFlushed.increment(flushGroup.dirtyPartsToFlush.length)
+        shardStats.numDirtyDownsamplePartKeysFlushed.increment(numPartKeys)
       }
       resp
     }.recover { case e =>
