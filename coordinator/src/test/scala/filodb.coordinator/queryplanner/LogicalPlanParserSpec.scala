@@ -14,6 +14,24 @@ class LogicalPlanParserSpec extends AnyFunSpec with Matchers {
     res shouldEqual expectedResult
   }
 
+  it("should keep every argument of instant functions that take more than one scalar") {
+    parseAndAssertResult("""histogram_max_quantile_even(0.5,1.0,sum_over_time(foo{job="app"}[60s]))""")()
+    parseAndAssertResult("""histogram_max_quantile_even(0.99,2.0,sum(rate(foo{job="app"}[300s])))""")()
+    parseAndAssertResult("""histogram_fraction(0.0,0.2,foo{job="app"})""")()
+    parseAndAssertResult("""histogram_fraction(0.1,0.5,sum(rate(foo{job="app"}[300s])))""")()
+    // single argument functions are unchanged, including the vector-first clamp_max/clamp_min
+    parseAndAssertResult("""histogram_max_quantile(0.9,foo{job="app"})""")()
+    parseAndAssertResult("""clamp_max(foo{job="app"},10.0)""")()
+
+    // The regenerated query parses back to the same plan, so a remote partition or buddy cluster runs the same query
+    val query = """histogram_max_quantile_even(0.5,1,""" +
+      """sum_over_time(DW.API.RefundResource.getRefundCounts.all:::hbl_4""" +
+      """{_type_="preagg-delta-histogram-v2",hbl_entType="Instance",hbl_ent="Instance",_ws_="ase-hubble-itunes-qa",""" +
+      """_ns_="srvsupportpodded-itunes-qa",hbl_app="SRVSupportPodded"}[60s]))"""
+    val lp = Parser.queryRangeToLogicalPlan(query, TimeStepParams(1000, 60, 2000))
+    Parser.queryRangeToLogicalPlan(LogicalPlanParser.convertToQuery(lp), TimeStepParams(1000, 60, 2000)) shouldEqual lp
+  }
+
   it("should generate query from LogicalPlan") {
     parseAndAssertResult("""http_requests_total{job="app"}""") ()
     parseAndAssertResult("""sum(http_requests_total{job="app"})""") ()
