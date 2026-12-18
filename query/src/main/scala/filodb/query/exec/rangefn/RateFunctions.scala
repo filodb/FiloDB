@@ -537,16 +537,37 @@ class RateOverDeltaChunkedFunctionH(var h: bv.MutableHistogram = bv.Histogram.em
   extends TimeRangeFunction[TransientHistRow] {
 
   private val hFunc = new SumOverTimeChunkedFunctionH
-  override final def reset(): Unit = hFunc.reset()
+  // Guards against apply() being called more than once per window, which would divide the summed values again
+  private var applied = false
 
+  override final def reset(): Unit = {
+    hFunc.reset()
+    applied = false
+  }
+
+  /**
+   * Must be called exactly once per window, after addChunks and before reset().
+   * Converts the accumulated sum to a rate in place, so the emitted histogram aliases this function's internal
+   * buffer: it is overwritten by the next window and must be used or copied before advancing.
+   */
   override def apply(schema: Schema, windowStart: Long, windowEnd: Long, sampleToEmit: TransientHistRow): Unit = {
-    val rateArray = new Array[Double](hFunc.h.numBuckets)
-    cforRange {
-      0 until rateArray.size
-    } { b =>
-      rateArray(b) = hFunc.h.bucketValue(b) / (windowEnd - windowStart) * 1000
+    assert(!applied, "RateOverDeltaChunkedFunctionH.apply() called twice for the same window without reset()")
+    applied = true
+    val summed = hFunc.h
+    if (summed.numBuckets == 0) {
+      // Nothing summed in this window; summed may be the shared Histogram.empty, so never mutate or emit it
+      sampleToEmit.setValues(windowEnd, bv.MutableHistogram(summed.buckets, new Array[Double](0)))
+    } else {
+      // summed is hFunc's reusable window buffer: reset() detaches it and the next window's addChunks overwrites it,
+      // so convert it to a rate in place and emit it instead of allocating a new histogram per window
+      val values = summed.values
+      cforRange {
+        0 until summed.numBuckets
+      } { b =>
+        values(b) = values(b) / (windowEnd - windowStart) * 1000
+      }
+      sampleToEmit.setValues(windowEnd, summed)
     }
-    sampleToEmit.setValues(windowEnd, bv.MutableHistogram(hFunc.h.buckets, rateArray))
   }
 
   final def addTimeChunksWithTimestamp(tsVectorAcc: MemoryReader,

@@ -68,21 +68,30 @@ class MinOverTimeChunkedFunctionD(var min: Double = Double.NaN,
                                                 doubleReader: bv.DoubleVectorDataReader,
                                                 startRowNum: Int,
                                                 endRowNum: Int): Unit = {
-    var rowNum = startRowNum
-    val it = doubleReader.iterate(doubleVectAcc, doubleVect, startRowNum)
-    while (rowNum <= endRowNum) {
-      val nextVal = it.next
-      val nextTimestamp = tsReader(tsVectorAcc, tsVector, rowNum)
-      // Handle NaN values properly for timestamp functions
-      if (min != min) { // min is NaN
-        min = nextVal
-        minTimestamp = nextTimestamp
-      } else if (nextVal != nextVal) { // nextVal is NaN, keep current min
-      } else if (nextVal <= min) {
-        min = nextVal
-        minTimestamp = nextTimestamp
+    // Never read past the value vector, in either branch. The range min requires an in-bounds range.
+    val lastRowNum = Math.min(endRowNum, doubleReader.length(doubleVectAcc, doubleVect) - 1)
+    if (emitTimestamp) {
+      var rowNum = startRowNum
+      val it = doubleReader.iterate(doubleVectAcc, doubleVect, startRowNum)
+      while (rowNum <= lastRowNum) {
+        val nextVal = it.next
+        val nextTimestamp = tsReader(tsVectorAcc, tsVector, rowNum)
+        // Handle NaN values properly for timestamp functions
+        if (min != min) { // min is NaN
+          min = nextVal
+          minTimestamp = nextTimestamp
+        } else if (nextVal != nextVal) { // nextVal is NaN, keep current min
+        } else if (nextVal <= min) {
+          min = nextVal
+          minTimestamp = nextTimestamp
+        }
+        rowNum += 1
       }
-      rowNum += 1
+    } else {
+      // Timestamps are not needed, so use the vector's range min, which avoids allocating an iterator per call.
+      // Same NaN handling as above: NaN is ignored unless every value is NaN.
+      min = bv.DoubleVectorDataReader.minOf(min,
+        doubleReader.min(doubleVectAcc, doubleVect, startRowNum, lastRowNum))
     }
   }
 }
@@ -153,21 +162,30 @@ class MaxOverTimeChunkedFunctionD(var max: Double = Double.NaN,
                                                 doubleReader: bv.DoubleVectorDataReader,
                                                 startRowNum: Int,
                                                 endRowNum: Int): Unit = {
-    var rowNum = startRowNum
-    val it = doubleReader.iterate(doubleVectAcc, doubleVect, startRowNum)
-    while (rowNum <= endRowNum) {
-      val nextVal = it.next
-      val nextTimestamp = tsReader(tsVectorAcc, tsVector, rowNum)
-      // Handle NaN values properly for timestamp functions
-      if (max != max) { // max is NaN
-        max = nextVal
-        maxTimestamp = nextTimestamp
-      } else if (nextVal != nextVal) { // nextVal is NaN, keep current max
-      } else if (nextVal >= max) {
-        max = nextVal
-        maxTimestamp = nextTimestamp
+    // Never read past the value vector, in either branch. The range max requires an in-bounds range.
+    val lastRowNum = Math.min(endRowNum, doubleReader.length(doubleVectAcc, doubleVect) - 1)
+    if (emitTimestamp) {
+      var rowNum = startRowNum
+      val it = doubleReader.iterate(doubleVectAcc, doubleVect, startRowNum)
+      while (rowNum <= lastRowNum) {
+        val nextVal = it.next
+        val nextTimestamp = tsReader(tsVectorAcc, tsVector, rowNum)
+        // Handle NaN values properly for timestamp functions
+        if (max != max) { // max is NaN
+          max = nextVal
+          maxTimestamp = nextTimestamp
+        } else if (nextVal != nextVal) { // nextVal is NaN, keep current max
+        } else if (nextVal >= max) {
+          max = nextVal
+          maxTimestamp = nextTimestamp
+        }
+        rowNum += 1
       }
-      rowNum += 1
+    } else {
+      // Timestamps are not needed, so use the vector's range max, which avoids allocating an iterator per call.
+      // Same NaN handling as above: NaN is ignored unless every value is NaN.
+      max = bv.DoubleVectorDataReader.maxOf(max,
+        doubleReader.max(doubleVectAcc, doubleVect, startRowNum, lastRowNum))
     }
   }
 }
@@ -690,6 +708,15 @@ class SumOverTimeChunkedFunctionL extends SumOverTimeChunkedFunction() with Chun
 
 class SumOverTimeChunkedFunctionH(var h: bv.MutableHistogram = bv.Histogram.empty)
 extends TimeRangeFunction[TransientHistRow] {
+  // Storage owned by this function and reused across windows, so summing a window doesn't allocate in steady state.
+  // h is either the shared Histogram.empty (nothing summed yet in this window) or windowSum.
+  // The emitted histogram is therefore overwritten by the next window: consumers must use or copy it before
+  // advancing the iterator, which they already must do for the reused sampleToEmit row.
+  private val windowSum = bv.MutableHistogram.reusable()
+  // Sum of the current chunk when a window spans chunks. It is then added to windowSum, so the floating point
+  // summation order and monotonic correction at chunk boundaries stay the same as summing each chunk separately.
+  private val chunkSum = bv.MutableHistogram.reusable()
+
   override final def reset(): Unit = { h = bv.Histogram.empty }
   final def apply(endTimestamp: Long, sampleToEmit: TransientHistRow): Unit = {
     sampleToEmit.setValues(endTimestamp, h)
@@ -703,11 +730,12 @@ extends TimeRangeFunction[TransientHistRow] {
                                                 reader: VectorDataReader,
                                                 startRowNum: Int,
                                                 endRowNum: Int): Unit = {
-    val sum = reader.asHistReader.sum(startRowNum, endRowNum)
-    h match {
-      // sum is mutable histogram, copy to be sure it's our own copy
-      case hist if hist.numBuckets == 0 => h = sum.copy
-      case hist: bv.MutableHistogram    => hist.add(sum)
+    if (h.numBuckets == 0) {
+      reader.asHistReader.sumInto(startRowNum, endRowNum, windowSum)
+      h = windowSum
+    } else {
+      reader.asHistReader.sumInto(startRowNum, endRowNum, chunkSum)
+      h.add(chunkSum)
     }
   }
 }

@@ -233,13 +233,11 @@ class MultiPartitionPlanner(val partitionLocationProvider: PartitionLocationProv
               generateRemoteExecParams(qContext, startMs, endMs, logicalPlan)
           }
           // Single partition but remote, send the entire plan remotely
-          if (grpcEndpoint.isDefined && !(queryConfig.flightPartitionsDenyList.contains("*") ||
-            queryConfig.flightPartitionsDenyList.contains(partitionName.toLowerCase))) {
+          if (grpcEndpoint.isDefined && queryConfig.isFlightEnabledForPartition(partitionName)) {
             val endpoint = grpcEndpoint.get
             PromQLFlightRemoteExec(remoteContext, inProcessPlanDispatcher, endpoint, remoteHttpTimeoutMs,
               dataset.ref, plannerSelector, s"${partitionName}-$workUnit")
-          } else if (grpcEndpoint.isDefined && !(queryConfig.grpcPartitionsDenyList.contains("*") ||
-            queryConfig.grpcPartitionsDenyList.contains(partitionName.toLowerCase))) {
+          } else if (grpcEndpoint.isDefined && queryConfig.isGrpcEnabledForPartition(partitionName)) {
             val endpoint = grpcEndpoint.get
             val channel = channels.getOrElseUpdate(endpoint, GrpcCommonUtils.buildChannelFromEndpoint(endpoint))
             PromQLGrpcRemoteExec(channel, remoteHttpTimeoutMs, remoteContext, inProcessPlanDispatcher,
@@ -837,14 +835,11 @@ class MultiPartitionPlanner(val partitionLocationProvider: PartitionLocationProv
       localPartitionPlanner.materialize(lpWithUpdatedTime, qContextWithOverride)
     } else {
       val ctx = generateRemoteExecParams(qContextWithOverride, timeRange.startMs, timeRange.endMs, logicalPlan)
-      if (grpcEndpoint.isDefined && !(queryConfig.flightPartitionsDenyList.contains("*") ||
-        queryConfig.flightPartitionsDenyList.contains(partitionName.toLowerCase))) {
+      if (grpcEndpoint.isDefined && queryConfig.isFlightEnabledForPartition(partitionName)) {
         val endpoint = grpcEndpoint.get
         PromQLFlightRemoteExec(ctx, inProcessPlanDispatcher, endpoint, remoteHttpTimeoutMs,
           dataset.ref, plannerSelector, s"$partitionName-${partition.workUnit}")
-      } else if (grpcEndpoint.isDefined &&
-        !(queryConfig.grpcPartitionsDenyList.contains("*") ||
-          queryConfig.grpcPartitionsDenyList.contains(partitionName.toLowerCase))) {
+      } else if (grpcEndpoint.isDefined && queryConfig.isGrpcEnabledForPartition(partitionName)) {
         val channel = channels.getOrElseUpdate(grpcEndpoint.get,
           GrpcCommonUtils.buildChannelFromEndpoint(grpcEndpoint.get))
         PromQLGrpcRemoteExec(channel, remoteHttpTimeoutMs, ctx, inProcessPlanDispatcher,
@@ -885,14 +880,11 @@ class MultiPartitionPlanner(val partitionLocationProvider: PartitionLocationProv
       localPartitionPlanner.materialize(lpWithUpdatedTime, qContextWithOverride)
     } else {
       val ctx = generateRemoteExecParams(qContextWithOverride, timeRange.startMs, timeRange.endMs, logicalPlan)
-      if (grpcEndpoint.isDefined && !(queryConfig.flightPartitionsDenyList.contains("*") ||
-        queryConfig.flightPartitionsDenyList.contains(partitionName.toLowerCase))) {
+      if (grpcEndpoint.isDefined && queryConfig.isFlightEnabledForPartition(partitionName)) {
         val endpoint = grpcEndpoint.get
         PromQLFlightRemoteExec(ctx, inProcessPlanDispatcher, endpoint, remoteHttpTimeoutMs,
           dataset.ref, plannerSelector, s"$partitionName-$workUnit")
-      } else if (grpcEndpoint.isDefined &&
-        !(queryConfig.grpcPartitionsDenyList.contains("*") ||
-          queryConfig.grpcPartitionsDenyList.contains(partitionName.toLowerCase))) {
+      } else if (grpcEndpoint.isDefined && queryConfig.isGrpcEnabledForPartition(partitionName)) {
         val channel = channels.getOrElseUpdate(grpcEndpoint.get,
           GrpcCommonUtils.buildChannelFromEndpoint(grpcEndpoint.get))
         PromQLGrpcRemoteExec(channel, remoteHttpTimeoutMs, ctx, inProcessPlanDispatcher,
