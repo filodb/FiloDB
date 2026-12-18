@@ -23,8 +23,6 @@ object BinaryVector {
    */
   type BinaryVectorPtr = BinaryRegion.NativePointer
 
-  val isArm64 = System.getProperty("os.arch").equalsIgnoreCase("aarch64")
-
   /**
    * Returns the vector type and subtype from the WireFormat bytes of a BinaryVector
    */
@@ -345,21 +343,17 @@ trait BinaryAppendableVector[@specialized(Int, Long, Double, Boolean) A] {
   def checkSize(need: Int, have: Int): AddResponse =
     if (!(need <= have)) VectorTooSmall(need, have) else Ack
 
-  @inline final def incNumBytes(inc: Int): Unit =
-    if (BinaryVector.isArm64) {
-      // This is a temporary fix for M1 Mac till the operation
-      // UnsafeUtils.unsafe.getAndAddInt(UnsafeUtils.ZeroPointer, addr, inc) works. Issue with compareAndSet
-      // failing with a SIGBUS when a getAndAddInt is invoked on an address offset that is one of the three
-      // preceding every multiple of 16. For e.g when addrs is 13, 14, 15, 29, 30, 31, 45, 46, 47 byte offset from the
-      // base offset, getAndAddInt fails, however, when we perform get, increment and put in a non atomic operation
-      // it succeeds. This temporary work around for non atomic CAS will only happen on M1 Mac laptops till a fix is
-      // in place and we no longer need to handle these cases separately
-      // Since this code is invoked in ingestion path, ingestion performance needs benchmarking even for non M1 arch
-      val newIncVal = UnsafeUtils.unsafe.getInt(UnsafeUtils.ZeroPointer, addr) + inc
-      UnsafeUtils.unsafe.putInt(UnsafeUtils.ZeroPointer, addr, newIncVal)
-    } else {
-      UnsafeUtils.unsafe.getAndAddInt(UnsafeUtils.ZeroPointer, addr, inc)
-    }
+  /**
+   * Bumps the length word in the vector header. Appendable vectors have a single writer (the shard's
+   * ingestion thread, or the flush encoder under blockHolder.synchronized), so no atomic RMW is needed.
+   * The store is a release (ordered) store: data bytes written before this call are visible to a
+   * concurrent reader that observes the new length. Avoiding a locked instruction also avoids x86 split
+   * locks when the header straddles a cache line, and the SIGBUS seen with CAS on unaligned addresses on arm64.
+   */
+  @inline final def incNumBytes(inc: Int): Unit = {
+    val newNumBytes = UnsafeUtils.unsafe.getInt(UnsafeUtils.ZeroPointer, addr) + inc
+    UnsafeUtils.unsafe.putOrderedInt(UnsafeUtils.ZeroPointer, addr, newNumBytes)
+  }
 
   /**
    * Allocates a new instance of itself growing by factor growFactor.

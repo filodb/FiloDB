@@ -174,8 +174,11 @@ object ChunkSetInfo extends StrictLogging {
 
   def resetNumRows(infoPointer: NativePointer): Unit = setNumRows(infoPointer, 0);
 
-  def incrNumRows(infoPointer: NativePointer): Unit =
-    UnsafeUtils.unsafe.getAndAddInt(UnsafeUtils.ZeroPointer, infoPointer + OffsetNumRows, 1)
+  // Single writer (shard ingestion thread); release store publishes the row after its column values.
+  def incrNumRows(infoPointer: NativePointer): Unit = {
+    val addr = infoPointer + OffsetNumRows
+    UnsafeUtils.unsafe.putOrderedInt(UnsafeUtils.ZeroPointer, addr, UnsafeUtils.getInt(addr) + 1)
+  }
 
   def getStartTime(infoAcc: MemoryReader, infoAddr: Long): Long =
     startTimeFromChunkID(getChunkID(infoAcc, infoAddr))
