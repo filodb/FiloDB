@@ -178,13 +178,11 @@ class HighAvailabilityPlanner(dsRef: DatasetRef,
                                                   urlParams, newQueryContext, inProcessPlanDispatcher,
                                                   dsRef, remoteExecHttpClient, queryConfig)
                 case _                       =>
-                  if (remoteGrpcEndpoint.isDefined && !(queryConfig.flightPartitionsDenyList.contains("*") ||
-                    queryConfig.flightPartitionsDenyList.contains(partitionName.toLowerCase))) {
+                  if (remoteGrpcEndpoint.isDefined && queryConfig.isFlightEnabledForPartition(partitionName)) {
                     val endpoint = remoteGrpcEndpoint.get
                     PromQLFlightRemoteExec(newQueryContext, inProcessPlanDispatcher, endpoint, remoteHttpTimeoutMs,
                       dsRef, plannerSelector, s"${partitionName}-${buddyWorkUnit}")
-                  } else if (remoteGrpcEndpoint.isDefined && !(queryConfig.grpcPartitionsDenyList.contains("*") ||
-                    queryConfig.grpcPartitionsDenyList.contains(partitionName.toLowerCase))) {
+                  } else if (remoteGrpcEndpoint.isDefined && queryConfig.isGrpcEnabledForPartition(partitionName)) {
                     val endpoint = remoteGrpcEndpoint.get
                     val channel = channels.getOrElseUpdate(endpoint, GrpcCommonUtils.buildChannelFromEndpoint(endpoint))
                     PromQLGrpcRemoteExec(channel, remoteHttpTimeoutMs, newQueryContext, inProcessPlanDispatcher,

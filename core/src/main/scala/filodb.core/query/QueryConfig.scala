@@ -24,6 +24,7 @@ object QueryConfig {
     val allowPartialResultsRangeQuery = queryConfig.getBoolean("allow-partial-results-rangequery")
     val grpcDenyList = queryConfig.getString("grpc.partitions-deny-list")
     val flightDenyList = queryConfig.getString("grpc.flight.partitions-deny-list")
+    val flightAllowList = queryConfig.as[Option[String]]("grpc.flight.partitions-allow-list").getOrElse("")
     val containerOverrides = queryConfig.as[Map[String, Int]]("container-size-overrides")
     val numRvsPerResultMessage = queryConfig.getInt("num-rvs-per-result-message")
 
@@ -64,11 +65,18 @@ object QueryConfig {
       routingConfig.as[Option[String]]("remote.grpc.endpoint"),
       numRvsPerResultMessage, enforceResultByteLimit,
       allowPartialResultsRangeQuery, allowPartialResultsMetadataQuery,
-      grpcDenyList.split(",").map(_.trim.toLowerCase).toSet,
-      flightDenyList.split(",").map(_.trim.toLowerCase).toSet,
+      parsePartitionList(grpcDenyList),
+      parsePartitionList(flightDenyList),
       None,
-      containerOverrides, rc, cachingConfig, enableLocalDispatch, labelCardinalityPartKeyScanEnabled)
+      containerOverrides, rc, cachingConfig, enableLocalDispatch, labelCardinalityPartKeyScanEnabled,
+      parsePartitionList(flightAllowList))
   }
+
+  /**
+   * Parses a comma delimited list of partition names into a lower-cased set, dropping empty entries.
+   */
+  def parsePartitionList(list: String): Set[String] =
+    list.split(",").map(_.trim.toLowerCase).filter(_.nonEmpty).toSet
   // scalastyle:on method.length
 
   import scala.concurrent.duration._
@@ -130,4 +138,24 @@ case class QueryConfig(askTimeout: FiniteDuration,
                        routingConfig: RoutingConfig               = RoutingConfig(),
                        cachingConfig: CachingConfig               = CachingConfig(),
                        enableLocalDispatch: Boolean = false,
-                       labelCardinalityPartKeyScanEnabled: Boolean = false)
+                       labelCardinalityPartKeyScanEnabled: Boolean = false,
+                       flightPartitionsAllowList: Set[String] = Set.empty) {
+
+  /**
+   * Flight is used for a partition if it is explicitly allow-listed, or if it is not deny-listed
+   * (neither by name nor via the "*" wildcard). The allow list takes precedence over the deny list.
+   */
+  def isFlightEnabledForPartition(partitionName: String): Boolean = {
+    val name = partitionName.toLowerCase
+    flightPartitionsAllowList.contains(name) ||
+      !(flightPartitionsDenyList.contains("*") || flightPartitionsDenyList.contains(name))
+  }
+
+  /**
+   * gRPC is used for a partition if it is not deny-listed (neither by name nor via the "*" wildcard).
+   */
+  def isGrpcEnabledForPartition(partitionName: String): Boolean = {
+    val name = partitionName.toLowerCase
+    !(grpcPartitionsDenyList.contains("*") || grpcPartitionsDenyList.contains(name))
+  }
+}
