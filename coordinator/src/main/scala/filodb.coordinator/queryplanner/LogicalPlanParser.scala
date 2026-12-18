@@ -143,11 +143,14 @@ object LogicalPlanParser {
   private def instantFnToQuery(lp: ApplyInstantFunction): String = {
     val periodicSeriesQuery = convertToQuery(lp.vectors)
     val prefix = lp.function.entryName + OpeningRoundBracket
+    // Keep every argument, e.g. both scalars of histogram_fraction(lower, upper, v) and
+    // histogram_max_quantile_even(quantile, mode, v)
+    val args = lp.functionArgs.map(functionArgsToQuery).mkString(Comma)
     if (lp.functionArgs.isEmpty) s"$prefix$periodicSeriesQuery$ClosingRoundBracket"
     else {
       if (lp.function.equals(ClampMax) || lp.function.equals(ClampMin))
-        s"$prefix$periodicSeriesQuery$Comma${functionArgsToQuery(lp.functionArgs.head)}$ClosingRoundBracket"
-      else s"$prefix${functionArgsToQuery(lp.functionArgs.head)}$Comma$periodicSeriesQuery$ClosingRoundBracket"
+        s"$prefix$periodicSeriesQuery$Comma$args$ClosingRoundBracket"
+      else s"$prefix$args$Comma$periodicSeriesQuery$ClosingRoundBracket"
     }
   }
 
