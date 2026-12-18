@@ -1350,7 +1350,16 @@ class MultiPartitionPlanner(val partitionLocationProvider: PartitionLocationProv
    *   4. Counter resets across the split are not an issue since each partition computes its own portion.
    *   5. Partition assignments are assumed to be sorted and time-disjoint, like the rest of this planner. A
    *      partition may appear in more than one assignment (e.g. PartitionAssignmentV2 with changing proportions); it
-   *      is planned only once, over the union of the instants of all its assignments, so it is never counted twice.
+   *      is planned only once, over the union of the instants of all its assignments, so it is never read twice.
+   *      Caveat: if a partition comes back (P1 -> P2 -> P1) after a stint shorter than L + U, where L is the
+   *      lookback, cumulative rate/increase double count the stint's increase in windows that hold P1 samples on
+   *      both sides of the stint (overestimating by up to about stint / L). Delta counters and the *_over_time
+   *      functions stay exact. The pushdown relies on a partition not coming back within L + U of leaving it.
+   *
+   * ROLLOUT: enable this first, and primarily, for tenants whose metrics are predominantly delta counters (e.g.
+   * pre-aggregated tenants), using query.routing.time-split-aggregate-pushdown-tenants. For delta counters the
+   * pushdown is exact (assumptions 3 and 5), so results match the raw export path. Cumulative counter tenants see
+   * the rate/increase approximations above and should be added only after deciding they are acceptable.
    *
    * Enabled with query.routing.enable-time-split-aggregate-pushdown, honoring the remote stitch disabled tenants.
    * When query.routing.time-split-aggregate-pushdown-tenants is non-empty, only those tenants get the pushdown.
@@ -1409,7 +1418,16 @@ class MultiPartitionPlanner(val partitionLocationProvider: PartitionLocationProv
    * Each sample lives in exactly one partition, so summing one child per distinct partition is exact. The same
    * applies when a partition is added (A1 = {remote}, A2 = {local, remote} gives remote [1000s, 10000s] and local
    * [6940s, 10000s]), or when it leaves and comes back (P1 -> P2 -> P1 gives P1 a single child spanning the gap;
-   * windows in the gap only see the P1 data that exists, so nothing is counted twice).
+   * windows in the gap only see the P1 data that exists).
+   *
+   * CAVEAT for a partition that comes back: "nothing is counted twice" only holds for functions that are a plain
+   * sum or extremum over the samples in the window (delta counter rate/increase, sum_over_time, count_over_time,
+   * max_over_time, min_over_time). For rate/increase of CUMULATIVE counters, if P1 comes back after a stint in P2
+   * shorter than L + U, a window holding P1 samples on both sides of the stint sees, in P1 alone, the counter go up
+   * by the stint's increase (the counter kept counting while it was ingested into P2). P2 also reports that
+   * increase, so the stint is counted twice, overestimating by up to about stint / L. The pushdown therefore relies
+   * on a partition not coming back within L + U of leaving it, where L is the longest window of the pushed down
+   * queries (e.g. about 1h05m for [1h] with U = 5m, or about a day for [1d]). Moves back are expected to be rare.
    */
   private def timeSplitPartitionHulls(partitions: Seq[PartitionAssignmentTrait],
                                       queryStartMs: Long, queryEndMs: Long, lookbackMs: Long, offsetMs: Long,

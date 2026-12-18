@@ -257,7 +257,20 @@ the gateways' switch time are configured slightly differently.
 4. **Counter resets** across the split aren't an issue, since each partition computes its own portion independently.
 5. **Partition assignments** are assumed to be sorted and time-disjoint, like the rest of `MultiPartitionPlanner`.
    A partition may appear in more than one assignment; it is planned only once over the union of its instants, so
-   it is never counted twice (this relies on assumption 1).
+   it is never read twice (this relies on assumption 1).
+
+   **Caveat: a partition coming back soon after leaving.** If a shard key moves P1 → P2 → P1 and the stint in P2
+   is shorter than `L + U` (`L` is the lookback, `U` is `period-of-uncertainty-ms`), some windows hold P1 samples
+   on both sides of the stint. For delta counters and for `sum_over_time`, `count_over_time`, `max_over_time` and
+   `min_over_time`, P1 only adds up its own samples, so the result is still exact. For **cumulative**
+   `rate`/`increase`, the counter kept counting during the stint, so P1's samples after the stint already include
+   the stint's increase. P2 reports that increase too, so it is **counted twice**, overestimating by up to about
+   `stint / L`.
+
+   The pushdown therefore relies on a partition **not coming back within `L + U` of leaving it**, where `L` is the
+   longest window of the pushed-down queries (for example about 1h05m for `[1h]` with `U = 5m`, or about a day for
+   `[1d]`). Moves back are expected to be rare. If one is needed sooner, take the affected tenants off
+   `time-split-aggregate-pushdown-tenants` until `L + U` has passed since the move back.
 6. **Why not `MultiPartitionReduceAggregateExec`?** Its row aggregators (`RangeVectorAggregator.mapReduceInternal`)
    zip child rows by position and require all children to share the same time range. Here the children have
    different ranges, so the merge happens in `StitchRvsExec`, which merges by timestamp.
@@ -325,7 +338,8 @@ the gateways' switch time are configured slightly differently.
 4. For tenants with mostly cumulative counters, decide per tenant whether the small underestimate of
    `rate`/`increase` (under 1% in the measured setup, and only at some instants in the overlap) is acceptable. Add the
    tenants for which it is to the allow list. Tenants that sum over few series, or over series scraped in lockstep,
-   see larger errors and may be better left on raw export.
+   see larger errors and may be better left on raw export. These tenants are also exposed to the overestimate when a
+   partition comes back within `L + U` of leaving it (assumption 5), which delta counter tenants are not.
 5. Enable broadly by emptying the allow list only once the remaining tenants are known to tolerate the cumulative
    counter error.
 
