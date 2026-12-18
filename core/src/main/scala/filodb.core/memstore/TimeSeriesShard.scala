@@ -519,9 +519,32 @@ class TimeSeriesShard(val ref: DatasetRef,
   private final val groupWatermark = Array.fill(numGroups)(Long.MinValue)
 
   /**
-    * Highest ingestion timestamp observed.
+    * Highest ingestion timestamp observed. This is the RecordContainer timestamp, which is stamped when the
+    * container is built upstream (gateway), so it reflects end-to-end ingestion freshness.
+    * Written by the ingestion thread; volatile because health checks read it from other threads.
     */
-  private[memstore] var lastIngestionTime = Long.MinValue
+  @volatile private[memstore] var lastIngestionTime = Long.MinValue
+
+  /**
+    * Wall-clock time at which normal (live) ingestion started for this shard, or Long.MinValue if it
+    * has not started. Recovery does not update lastIngestionTime, so this is the reference for lag until
+    * the first live container arrives.
+    */
+  @volatile private[memstore] var ingestionStartTime = Long.MinValue
+
+  /**
+    * Wall-clock ingestion lag of this shard in millis: how far behind "now" the newest ingested data is.
+    * Computed on demand so that it keeps growing if ingestion stalls entirely.
+    *
+    * If no container has been seen since normal ingestion started (for example, a restart while producers
+    * are down), the lag is measured from the start of normal ingestion, so such a shard also turns unhealthy.
+    * @return None if neither data has been ingested nor normal ingestion has started
+    */
+  def ingestionLagMillis: Option[Long] = {
+    val last = lastIngestionTime
+    val reference = if (last != Long.MinValue) last else ingestionStartTime
+    if (reference == Long.MinValue) None else Some(Math.max(0, System.currentTimeMillis() - reference))
+  }
 
   // Flush groups when ingestion time is observed to cross a time boundary (typically an hour),
   // plus a group-specific offset. This simplifies disaster recovery -- chunks can be copied
@@ -973,6 +996,7 @@ class TimeSeriesShard(val ref: DatasetRef,
   def startIngestion(dataStream: Observable[SomeData],
                      cancelTask: Task[Unit],
                      flushSched: Scheduler): CancelableFuture[Unit] = {
+    ingestionStartTime = System.currentTimeMillis()
     dataStream.flatMap {
       case d: SomeData =>
         // The write buffers for all partitions in a group are switched here, in line with ingestion
@@ -1359,9 +1383,13 @@ class TimeSeriesShard(val ref: DatasetRef,
    */
   def createFlushTasks(container: RecordContainer): Seq[Task[Response]] = {
     val tasks = new ArrayBuffer[Task[Response]]()
+    val currentTime = System.currentTimeMillis()
 
     var oldTimestamp = lastIngestionTime
-    val ingestionTime = Math.max(oldTimestamp, container.timestamp) // monotonic clock
+    // Monotonic clock. The container timestamp is capped at this host's clock: a container from a gateway
+    // whose clock runs ahead would otherwise pin lastIngestionTime in the future, hiding ingestion lag
+    // (see ingestionLagMillis) and triggering flushes early, until real time catches up.
+    val ingestionTime = Math.max(oldTimestamp, Math.min(container.timestamp, currentTime))
     var newTimestamp = ingestionTime
 
     if (newTimestamp > oldTimestamp && oldTimestamp != Long.MinValue) {
@@ -1391,8 +1419,6 @@ class TimeSeriesShard(val ref: DatasetRef,
       }
     }
 
-    val currentTime = System.currentTimeMillis()
-
     // Account for clock skew, otherwise exceptions are thrown when negative latencies are recorded.
     val ingestionPipelineLatency = currentTime - container.timestamp
     shardStats.ingestionPipelineLatency.record(Math.max(0, ingestionPipelineLatency))
@@ -1421,10 +1447,8 @@ class TimeSeriesShard(val ref: DatasetRef,
           s" containerTimestamp=${container.timestamp} numRecords=${container.numRecords} offset = ${this._offset}")
       }
 
-      // Account for clock skew, otherwise exceptions are thrown when negative latencies are recorded.
-      // ingestionTime is _probably_ less likely to occur after currentTime than container.timestamp
-      //   (given that it's the result of the  Math.max() above). If really needed, it can get the same
-      //   two-metric treatment as ingestionPipelineLatency.
+      // Container timestamps are capped at currentTime above. The guard covers this host's clock stepping
+      // backwards, which can leave the previous lastIngestionTime ahead of currentTime.
       shardStats.ingestionClockDelay.update(Math.max(0, currentTime - ingestionTime))
     }
 

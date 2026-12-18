@@ -1,7 +1,7 @@
 package filodb.coordinator
 
 import scala.collection.immutable
-import scala.concurrent.duration.FiniteDuration
+import scala.concurrent.duration._
 
 import akka.actor.{ActorPath, Address, RootActorPath}
 import com.typesafe.config.{Config, ConfigFactory}
@@ -9,7 +9,7 @@ import monix.execution.atomic.AtomicAny
 import net.ceedubs.ficus.Ficus._
 import org.scalactic._
 
-import filodb.core.GlobalConfig
+import filodb.core.{DatasetRef, GlobalConfig}
 import filodb.core.metadata.{Dataset, Schemas}
 
 /** Settings for the FiloCluster Akka Extension which gets
@@ -55,6 +55,35 @@ final class FilodbSettings(val conf: Config) {
   // in production settings, filodb.grpc.bind-grpc-port is expected to be used
   lazy val grpcPortList = config.as[Option[Seq[Int]]]("cluster-discovery.grpc-port-list")
   lazy val localhostOrdinal = config.as[Option[Int]]("cluster-discovery.localhost-ordinal")
+
+  /**
+   * Node-level switch for reporting ingestion-lagged Active shards as unhealthy in the
+   * statusV2 / GetShardMapV2 response. When false, the check is off for every dataset on this node.
+   */
+  lazy val ingestionLagHealthEnabled: Boolean =
+    config.as[Option[Boolean]]("cluster-discovery.ingestion-lag-health-enabled").getOrElse(false)
+
+  /**
+   * Lag threshold above which an Active shard is reported as unhealthy.
+   */
+  lazy val ingestionLagUnhealthyThreshold: FiniteDuration =
+    config.as[Option[FiniteDuration]]("cluster-discovery.ingestion-lag-unhealthy-threshold").getOrElse(1.minute)
+
+  /**
+   * Names of the datasets for which the ingestion-lag health check runs. Empty means no dataset.
+   */
+  lazy val ingestionLagHealthDatasets: Set[String] =
+    config.as[Option[Seq[String]]]("cluster-discovery.ingestion-lag-health-datasets").getOrElse(Nil).toSet
+
+  /**
+   * Effective ingestion-lag health threshold for one dataset.
+   * @return Some(threshold) if the check is enabled on this node and the dataset is in
+   *         `ingestion-lag-health-datasets`, else None
+   */
+  def ingestionLagUnhealthyThresholdFor(ref: DatasetRef): Option[FiniteDuration] =
+    if (ingestionLagHealthEnabled && ingestionLagHealthDatasets.contains(ref.dataset)) {
+      Some(ingestionLagUnhealthyThreshold)
+    } else None
 
   lazy val minNumNodes = config.as[Option[Int]]("min-num-nodes-in-cluster")
 

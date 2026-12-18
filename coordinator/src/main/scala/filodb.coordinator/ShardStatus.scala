@@ -31,8 +31,9 @@ final case class ShardMapperV2(nodeCountInCluster: Int, numShards: Int, hostName
 object ShardMapperV2 {
   /**
    * Converts a ShardMapper.statuses to a bitmap representation where the bit is set to:
-   *  - 1, if ShardStatus == ShardStatusActive
-   *  - 0, any other ShardStatus like ShardStatusAssigned, ShardStatusRecovery etc.
+   *  - 1, if ShardStatus == ShardStatusActive and the shard is not in `unhealthyShards`
+   *  - 0, any other ShardStatus like ShardStatusAssigned, ShardStatusRecovery etc., or an Active shard
+   *    that is in `unhealthyShards` (for example, one whose ingestion lag is above the threshold)
    *  WHY this is the case ? This is because, the QueryActor is can only execute the query on the active shards.
    *
    * NOTE: bitmap is byte aligned. So extra bits are padded with 0.
@@ -45,13 +46,15 @@ object ShardMapperV2 {
    *  Error, Active, Active, Error, Active, Active     |      0110 1100              |      0x6C
    *
    * @param shardMapper ShardMapper object which stores the bitmap representation
+   * @param unhealthyShards Active shards to report as unhealthy (bit = 0) anyway
    * @return A byte array where each byte represents 8 shards and the bit is set to 1 if the shard is active. Extra bits
    *         are padded with 0.
    */
-  def shardMapperBitMapRepresentation(shardMapper: ShardMapper) : Array[Byte] = {
+  def shardMapperBitMapRepresentation(shardMapper: ShardMapper,
+                                      unhealthyShards: Set[Int] = Set.empty) : Array[Byte] = {
     val byteArray = new Array[Byte]((shardMapper.statuses.length + 7) / 8)
     for (i <- shardMapper.statuses.indices) {
-      if (shardMapper.statuses(i) == ShardStatusActive) {
+      if (shardMapper.statuses(i) == ShardStatusActive && !unhealthyShards.contains(i)) {
         byteArray(i / 8) = (byteArray(i / 8) | (1 << (7 - (i % 8)))).toByte
       }
     }
@@ -63,11 +66,12 @@ object ShardMapperV2 {
    * @param numShards Number of shards in the filodb cluster
    * @param hostNameFormat K8s host format. Valid ONLY for ClusterV2 shard assignment strategy
    * @param shardMapper ShardMapper object which stores the bitmap representation
+   * @param unhealthyShards Active shards to report as unhealthy (bit = 0) anyway
    * @return ShardMapperV2 object
    */
-  def apply(nodeCountInCluster: Int, numShards: Int, hostNameFormat: String, shardMapper: ShardMapper) :
-  ShardMapperV2 = {
-    val shardStatusBitMap = shardMapperBitMapRepresentation(shardMapper)
+  def apply(nodeCountInCluster: Int, numShards: Int, hostNameFormat: String, shardMapper: ShardMapper,
+            unhealthyShards: Set[Int] = Set.empty) : ShardMapperV2 = {
+    val shardStatusBitMap = shardMapperBitMapRepresentation(shardMapper, unhealthyShards)
     ShardMapperV2(nodeCountInCluster, numShards, hostNameFormat, shardStatusBitMap)
   }
 

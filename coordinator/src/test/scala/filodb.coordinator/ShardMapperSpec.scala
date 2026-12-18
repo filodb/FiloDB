@@ -400,6 +400,26 @@ class ShardMapperSpec extends ActorTest(ShardMapperSpec.getNewSystem) {
     bitRep(0) shouldEqual 0x80.toByte // 1000 0000
   }
 
+  it ("test bitmap representation reports unhealthy (lagged) active shards as 0") {
+    val shardMapper = new ShardMapper(16)
+    shardMapper.registerNode(shardMapper.statuses.indices, TestProbe().ref)
+    for (i <- 0 until 12) {
+      shardMapper.updateFromEvent(IngestionStarted(dataset, i, TestProbe().ref))
+    }
+    // shards 0-11 active, 12-15 assigned. Mark active shards 1 and 9 and non-active shard 13 as unhealthy.
+    val bitRep = ShardMapperV2.shardMapperBitMapRepresentation(shardMapper, Set(1, 9, 13))
+    bitRep(0) shouldEqual 0xBF.toByte // 1011 1111
+    bitRep(1) shouldEqual 0xB0.toByte // 1011 0000
+
+    // the default (no unhealthy shards) is unchanged from the Active-only representation
+    ShardMapperV2.shardMapperBitMapRepresentation(shardMapper) shouldEqual Array(0xFF.toByte, 0xF0.toByte)
+
+    val shardMapperV2 = ShardMapperV2(2, 16, "host-{}", shardMapper, Set(1))
+    shardMapperV2.shardState shouldEqual Array(0xBF.toByte, 0xF0.toByte)
+    // shard status in the ShardMapper itself is not changed
+    shardMapper.statuses(1) shouldEqual ShardStatusActive
+  }
+
   it ("test isAllActive returns true when all shards are active") {
     val shardMapper = new ShardMapper(32)
     shardMapper.registerNode(shardMapper.statuses.indices, TestProbe().ref)
