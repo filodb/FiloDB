@@ -64,6 +64,7 @@ case class ActorPlanDispatcher(target: ActorRef, clusterName: String) extends Pl
           emptyPartialResult
         })
       } else {
+        val dispatchStartNs = System.nanoTime()
         val message = getCaseClassOrProtoExecPlan(plan.execPlan)
         val fut = (target ? message) (t).map {
           case resp: QueryResponse => resp
@@ -90,7 +91,7 @@ case class ActorPlanDispatcher(target: ActorRef, clusterName: String) extends Pl
               }
           }
 
-        Task.fromFuture(fut)
+        Task.fromFuture(fut).map(PlanDispatcher.recordDispatchLatency("actor", _, System.nanoTime() - dispatchStartNs))
       }
     }
   }

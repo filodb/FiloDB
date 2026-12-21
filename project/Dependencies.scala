@@ -235,8 +235,9 @@ object Dependencies {
   //    scalaTest % "it"
   //  )
 
+  // No Spark here: none of the benchmarks use it, and its newer netty/arrow override the versions grpc-netty and
+  // flight-core need, which breaks Flight benchmarks (UnsupportedOperationException in AbstractHttp2Headers).
   lazy val jmhDeps = Seq(
-    "org.apache.spark" %% "spark-sql" % sparkVersion excludeAll(excludeSlf4jLog4j, excludeZK, excludeJersey),
     "com.typesafe.akka"      %% "akka-testkit"                % akkaVersion
   )
 
