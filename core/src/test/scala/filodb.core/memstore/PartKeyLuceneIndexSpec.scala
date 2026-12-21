@@ -283,4 +283,27 @@ class PartKeyLuceneIndexSpec extends AnyFunSpec with Matchers with BeforeAndAfte
     cardTracker.close()
   }
 
+  it("should index documents with and without a partId doc value") {
+    // Lucene 9.7.0 requires document field value types to be consistent.
+    // Regression test: sometimes, we use partId = -1, which omits the partId doc value.
+    //   This has previously incurred Lucene field consistency errors.
+    // This test ensures this no longer incurs field consistency errors such as:
+    //   IllegalArgumentException: Inconsistency of field data structures across documents for field [...]
+    val pks = partKeyFromRecords(dataset6, records(dataset6, readers.take(6)), Some(partBuilder))
+      .map(addr => partKeyOnHeap(dataset6.partKeySchema, ZeroPointer, addr))
+    val partIds = Seq(-1, 0, -1, 1) // no-DV first, then alternate (same segment)
+    pks.take(4).zip(partIds).zipWithIndex.foreach { case ((pk, partId), i) =>
+      keyIndex.addPartKey(pk, partId, i, i + 10)()
+    }
+    keyIndex.refreshReadersBlocking()
+    // Also mix across segments: DV doc then no-DV doc after a refresh.
+    keyIndex.addPartKey(pks(4), 2, 4, 14)()
+    keyIndex.addPartKey(pks(5), -1, 5, 15)()
+    keyIndex.refreshReadersBlocking()
+
+    keyIndex.indexNumEntries shouldEqual 6
+    keyIndex.partKeyFromPartId(0).isDefined shouldEqual true
+    keyIndex.partKeyFromPartId(2).isDefined shouldEqual true
+  }
+
 }
