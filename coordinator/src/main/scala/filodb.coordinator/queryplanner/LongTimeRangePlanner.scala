@@ -128,26 +128,36 @@ import filodb.query.exec._
       // clusters is quite complex and is not in scope now. We omit recent instants for which downsample
       // cluster may not have complete data
       val lastDownsampleSampleTime = latestDownsampleTimestampFn
-      val downsampleLp = if (endWithOffsetMs < lastDownsampleSampleTime) {
-        periodicSeriesPlan
+      if (periodicSeriesPlan.startMs - minOffset > lastDownsampleSampleTime) {
+        // Every instant is newer than what the downsample cluster has. Clamping the end to the downsample horizon
+        // below would leave start > end and select no partitions, returning empty results even though the raw
+        // cluster has the newest samples. Raw does not hold the full lookback window, but its data is far
+        // more useful than an empty result, so serve the query from raw.
+        logger.debug("materializing against raw cluster, query is newer than downsample data:: {}",
+          qContext.origQueryParams)
+        rawClusterPlanner.materialize(periodicSeriesPlan, qContext)
       } else {
-        // TODO: can be a bug, suppose start=end and this is a query like:
-        // avg_over_time(foo[7d]) or avg_over_time(foo[7d:1d])
-        // these queries are not splittable by design and should keep their start and end the same
-        // the queestion is only from which cluster: raw or downsample to pull potentially partial data
-        // how does copyLogicalPlan with updated end changes the meanings of these queries entirely
-        // Why not get rid of this else all together and just send original logical plan to downsample cluster?
+        val downsampleLp = if (endWithOffsetMs < lastDownsampleSampleTime) {
+          periodicSeriesPlan
+        } else {
+          // TODO: can be a bug, suppose start=end and this is a query like:
+          // avg_over_time(foo[7d]) or avg_over_time(foo[7d:1d])
+          // these queries are not splittable by design and should keep their start and end the same
+          // the queestion is only from which cluster: raw or downsample to pull potentially partial data
+          // how does copyLogicalPlan with updated end changes the meanings of these queries entirely
+          // Why not get rid of this else all together and just send original logical plan to downsample cluster?
 
-        // latestDownsampleTimestampFn + offsetMillis.min gives time in milliseconds and some of our plans like
-        // ScalarFixedDoublePlan accept times in seconds. Thus cases like sum(rate(foo{}[longtime])) or vector(0)
-        // this mismatch in end time for LHS and RHS causes the Binary join object creation to fail and even plan
-        // materialize to fail.
-        copyLogicalPlanWithUpdatedSeconds(periodicSeriesPlan,
-          periodicSeriesPlan.startMs / 1000,
-          (latestDownsampleTimestampFn + offsetMillis.min) / 1000)
+          // latestDownsampleTimestampFn + offsetMillis.min gives time in milliseconds and some of our plans like
+          // ScalarFixedDoublePlan accept times in seconds. Thus cases like sum(rate(foo{}[longtime])) or vector(0)
+          // this mismatch in end time for LHS and RHS causes the Binary join object creation to fail and even plan
+          // materialize to fail.
+          copyLogicalPlanWithUpdatedSeconds(periodicSeriesPlan,
+            periodicSeriesPlan.startMs / 1000,
+            (latestDownsampleTimestampFn + offsetMillis.min) / 1000)
+        }
+        logger.debug("materializing against downsample cluster:: {}", qContext.origQueryParams)
+        downsampleClusterPlanner.materialize(downsampleLp, qContext)
       }
-      logger.debug("materializing against downsample cluster:: {}", qContext.origQueryParams)
-      downsampleClusterPlanner.materialize(downsampleLp, qContext)
     } else { // raw/downsample overlapping query without long lookback
       // Split the query between raw and downsample planners
       // Note - should never arrive here when start == end (so step never 0)
