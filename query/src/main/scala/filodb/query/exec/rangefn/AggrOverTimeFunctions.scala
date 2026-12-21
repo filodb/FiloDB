@@ -1444,7 +1444,7 @@ class ChangesChunkedFunctionL extends ChangesChunkedFunction with
     }
     val changesResult = longReader.changes(longVectAcc, longVect, startRowNum, endRowNum, prev.toLong)
     changes += changesResult._1
-    prev = changesResult._2
+    prev = changesResult._2.toDouble
   }
 }
 
@@ -1481,7 +1481,7 @@ abstract class MedianAbsoluteDeviationOverTimeChunkedFunction(var medianAbsolute
     if (size > 0) {
       median = values(lowerIndex) * (1 - weight) + values(upperIndex) * weight
       val diffFromMedians: Buffer[Double] = Buffer.ofSize(values.length)
-      val iter = values.iterator
+      val iter = values.iterator()
       for (value <- values) {
         diffFromMedians.append(Math.abs(median - value))
       }
@@ -1569,7 +1569,7 @@ class QuantileOverTimeChunkedFunctionL(funcParams: Seq[FuncArgs])
       val it = longReader.iterate(longVectAcc, longVect, startRowNum)
       while (rowNum <= endRowNum) {
         var nextvalue = it.next
-        values += nextvalue
+        values += nextvalue.toDouble
         rowNum += 1
       }
     }
@@ -1589,7 +1589,7 @@ class MedianAbsoluteDeviationOverTimeChunkedFunctionL
     val it = longReader.iterate(longVectAcc, longVect, startRowNum)
     for (_ <- startRowNum to endRowNum) {
       val nextvalue = it.next
-      values += nextvalue
+      values += nextvalue.toDouble
     }
   }
 }
@@ -1811,7 +1811,7 @@ class PredictLinearChunkedFunctionL(funcParams: Seq[Any]) extends PredictLinearC
       val nexttime = itTimestamp.next
       val x = (nexttime-endTime)/1000.0
       if (sumY.isNaN) {
-        sumY = nextvalue
+        sumY = nextvalue.toDouble
         sumX = x
         sumXY = x * nextvalue
         sumX2 = x * x

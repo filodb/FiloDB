@@ -155,10 +155,10 @@ with BeforeAndAfter with BeforeAndAfterAll with ScalaFutures {
     val filter = ColumnFilter("MonthYear", Filter.Equals(197902))
     val method = FilteredPartitionScan(paramSet.head, Seq(filter))
     val lookupRes = memStore.lookupPartitions(dataset2.ref, method, AllChunkScan,
-      querySession = QuerySession.makeForTestingOnly)
+      querySession = QuerySession.makeForTestingOnly())
     val rangeVectorObs = memStore.rangeVectors(dataset2.ref, lookupRes, schema2.colIDs("NumArticles").get,
                                                schema2, false,
-                                               QuerySession.makeForTestingOnly)
+                                               QuerySession.makeForTestingOnly())
     val rangeVectors = rangeVectorObs.toListL.runToFuture.futureValue
 
     rangeVectors should have length (1)

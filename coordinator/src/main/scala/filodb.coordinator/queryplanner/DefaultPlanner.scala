@@ -734,7 +734,7 @@ object PlannerUtil extends StrictLogging {
       // Above list can contain duplicate dispatchers, and we don't make them distinct.
       // Those with more shards must be weighed higher
       val rnd = ThreadLocalRandom.current()
-      childTargets.iterator.drop(rnd.nextInt(childTargets.size)).next
+      childTargets.iterator.drop(rnd.nextInt(childTargets.size)).next()
     }
 
   }
@@ -762,7 +762,7 @@ object PlannerUtil extends StrictLogging {
         // The very fact that a non leaf plan has no children
         // assigned to an active local shard means that it probably has to be a target
         // schema case of some sort. //TODO verify this is the only explanation
-        val ep = children.iterator.next
+        val ep = children.iterator.next()
         val clusterName = ep.dispatcher.clusterName
         val localShardMapper = ep.queryContext.plannerParams.localShardMapper.get
         val activeShards = localShardMapper.activeShards
@@ -772,7 +772,7 @@ object PlannerUtil extends StrictLogging {
         val deserializedActorRef = serialization.system.provider.resolveActorRef(path)
         getAkkaOrFlightDispatcher(deserializedActorRef, clusterName, flightEnabled)
       } else {
-        localDispatchers.iterator.drop(rnd.nextInt(localDispatchers.size)).next
+        localDispatchers.iterator.drop(rnd.nextInt(localDispatchers.size)).next()
       }
    }
   }

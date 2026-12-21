@@ -201,7 +201,7 @@ class MultiSchemaPartitionsExecSpec extends AnyFunSpec with Matchers with ScalaF
     result.result.size shouldEqual 1
     val resultIt = result.result(0).rows().map(r=>(r.getLong(0), r.getHistogram(1)))
     val orig = histData.filter(_(5).asInstanceOf[Types.UTF8Map]("dc".utf8) == "0".utf8).map(r => (r(0), r(3))).take(5)
-    resultIt.zip(orig.toIterator).foreach { case (res, origData) => res shouldEqual origData }
+    resultIt.zip(orig.iterator).foreach { case (res, origData) => res shouldEqual origData }
   }
 
   it ("should read periodic samples from Memstore") {
@@ -305,8 +305,8 @@ class MultiSchemaPartitionsExecSpec extends AnyFunSpec with Matchers with ScalaF
     val resultIt = result.result(0).rows().map(r=>(r.getLong(0), r.getHistogram(1)))
     val orig = histData.filter(_(5).asInstanceOf[Types.UTF8Map]("dc".utf8) == "0".utf8)
                        .grouped(2).map(_.head)   // Skip every other one, starting with second, since step=2x pace
-                       .zip((start to end by step).toIterator).map { case (r, t) => (t, r(3)) }
-    resultIt.zip(orig.toIterator).foreach { case (res, origData) => res shouldEqual origData }
+                       .zip((start to end by step).iterator).map { case (r, t) => (t, r(3)) }
+    resultIt.zip(orig.iterator).foreach { case (res, origData) => res shouldEqual origData }
   }
 
   it("should extract bucket from Histogram samples then calculate rate") {
@@ -333,7 +333,7 @@ class MultiSchemaPartitionsExecSpec extends AnyFunSpec with Matchers with ScalaF
 
     // histogram dataset is delta temporality, so rate = sum of bucket(16) deltas in the 5m window / 300 seconds
     val expected = (start to end by step).zip(Seq(1.0 / 300, 20.0 / 300, 57.0 / 300, 116.0 / 300, 193.0 / 300))
-    resultIt.zip(expected.toIterator).foreach { case (res, exp) =>
+    resultIt.zip(expected.iterator).foreach { case (res, exp) =>
       res._1 shouldEqual exp._1
       res._2 shouldEqual exp._2 +- 0.00001
     }
@@ -389,8 +389,8 @@ class MultiSchemaPartitionsExecSpec extends AnyFunSpec with Matchers with ScalaF
     // Rely on AggrOverTimeFunctionsSpec to actually validate aggregation results
     val orig = histMaxMinData.filter(_(7).asInstanceOf[Types.UTF8Map]("dc".utf8) == "0".utf8)
                        .grouped(2).map(_.head)   // Skip every other one, starting with second, since step=2x pace
-                       .zip((start to end by step).toIterator).map { case (r, t) => (t, r(3), r(5), r(4)) }
-    resultIt.zip(orig.toIterator).foreach { case (res, origData) =>
+                       .zip((start to end by step).iterator).map { case (r, t) => (t, r(3), r(5), r(4)) }
+    resultIt.zip(orig.iterator).foreach { case (res, origData) =>
       res._3.isNaN shouldEqual false
       res._3 should be >= origData._3.asInstanceOf[Double]
     }
@@ -431,8 +431,8 @@ class MultiSchemaPartitionsExecSpec extends AnyFunSpec with Matchers with ScalaF
     // Rely on AggrOverTimeFunctionsSpec to actually validate aggregation results
     val orig = histMaxMinData.filter(_(7).asInstanceOf[Types.UTF8Map]("dc".utf8) == "0".utf8)
                        .grouped(2).map(_.head)   // Skip every other one, starting with second, since step=2x pace
-                       .zip((start to end by step).toIterator).map { case (r, t) => (t, r(3), r(5), r(4)) }
-    resultIt.zip(orig.toIterator).foreach { case (res, origData) =>
+                       .zip((start to end by step).iterator).map { case (r, t) => (t, r(3), r(5), r(4)) }
+    resultIt.zip(orig.iterator).foreach { case (res, origData) =>
       res._3.isNaN shouldEqual false
       res._3 should be >= origData._3.asInstanceOf[Double]
       res._4.isNaN shouldEqual false

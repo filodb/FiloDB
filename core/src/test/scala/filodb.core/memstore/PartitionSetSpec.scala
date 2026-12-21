@@ -13,7 +13,7 @@ class PartitionSetSpec extends MemFactoryCleanupTest with ScalaFutures {
   import MachineMetricsData._
   import TimeSeriesPartitionSpec._
 
-  implicit override val patienceConfig = PatienceConfig(timeout = Span(2, Seconds), interval = Span(50, Millis))
+  implicit override val patienceConfig: PatienceConfig = PatienceConfig(timeout = Span(2, Seconds), interval = Span(50, Millis))
 
   val config = ConfigFactory.load("application_test.conf").getConfig("filodb").resolve()
   val chunkRetentionHours = 72

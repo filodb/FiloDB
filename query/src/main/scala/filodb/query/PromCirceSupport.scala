@@ -85,7 +85,7 @@ object PromCirceSupport {
                 else
                   x.asNumber.get.toDouble)
               })
-        case None                       => Left(DecodingFailure("Unable to parse the Map[String, Double]", Nil))
+        case _                          => Left(DecodingFailure("Unable to parse the Map[String, Double]", Nil))
       }
     }
   }

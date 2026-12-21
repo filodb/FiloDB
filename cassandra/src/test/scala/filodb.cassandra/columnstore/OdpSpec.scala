@@ -77,8 +77,8 @@ class OdpSpec extends AnyFunSpec with Matchers with BeforeAndAfterAll with Scala
 
     gaugePartKeyBytes = part.partKeyBytes
 
-    val rawSamples = Stream.from(0).map { i =>
-      Seq(firstSampleTime + i, i.toDouble, gaugeName, seriesTags)
+    val rawSamples = LazyList.from(0).map { i =>
+      Seq[Any](firstSampleTime + i, i.toDouble, gaugeName, seriesTags)
     }.take(numSamples)
 
     MachineMetricsData.records(dataset, rawSamples).records.foreach { case (base, offset) =>
@@ -146,8 +146,8 @@ class OdpSpec extends AnyFunSpec with Matchers with BeforeAndAfterAll with Scala
       memStore.refreshIndexForTesting(dataset.ref)
 
       // ingrest some more samples to trigger partial odp
-      val rawSamples = Stream.from(0).map { i =>
-        Seq(firstSampleTime + numSamples + i, i.toDouble, gaugeName, seriesTags)
+      val rawSamples = LazyList.from(0).map { i =>
+        Seq[Any](firstSampleTime + numSamples + i, i.toDouble, gaugeName, seriesTags)
       }.take(numSamples)
 
       memStore.ingest(dataset.ref, 0, SomeData(MachineMetricsData.records(dataset, rawSamples).records, 300))
@@ -171,8 +171,8 @@ class OdpSpec extends AnyFunSpec with Matchers with BeforeAndAfterAll with Scala
       memStore.refreshIndexForTesting(dataset.ref)
 
       // ingrest some more samples to trigger partial odp
-      val rawSamples = Stream.from(0).map { i =>
-        Seq(firstSampleTime + numSamples + i, i.toDouble, gaugeName, seriesTags)
+      val rawSamples = LazyList.from(0).map { i =>
+        Seq[Any](firstSampleTime + numSamples + i, i.toDouble, gaugeName, seriesTags)
       }.take(numSamples)
 
       memStore.ingest(dataset.ref, 0, SomeData(MachineMetricsData.records(dataset, rawSamples).records, 300))

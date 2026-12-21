@@ -29,10 +29,12 @@ object Submodules {
       name := "filodb-grpc",
       scalacOptions += "-language:postfixOps",
       libraryDependencies ++= grpcDeps,
+      // Java sources here are all protoc/grpc generated; their lint warnings aren't actionable
+      javacOptions := javacOptions.value.filterNot(_.startsWith("-Xlint")) :+ "-Xlint:none",
       PB.protocVersion := "3.21.7",
-      PB.targets in Compile := Seq(
-        PB.gens.java  -> (sourceManaged in Compile).value,
-        PB.gens.plugin("grpc-java")      -> (sourceManaged in Compile).value,
+      Compile / PB.targets := Seq(
+        PB.gens.java  -> (Compile / sourceManaged).value,
+        PB.gens.plugin("grpc-java")      -> (Compile / sourceManaged).value,
       )
   )
 
@@ -71,9 +73,10 @@ object Submodules {
     .settings(
       commonSettings,
       name := "filodb-prometheus",
-      publishArtifact in (Compile, packageDoc) := false,
-      publishArtifact in packageDoc := false,
-      sources in (Compile, doc) := Seq.empty,
+      // Java sources here are all generated (ANTLR parser, protobuf RemoteStorage); lint warnings aren't actionable
+      javacOptions := javacOptions.value.filterNot(_.startsWith("-Xlint")) :+ "-Xlint:none",
+      Compile / packageDoc / publishArtifact := false,
+      Compile / doc / sources := Seq.empty,
       assemblySettings,
       libraryDependencies ++= promDeps
     )
@@ -94,7 +97,7 @@ object Submodules {
     .settings(
       commonSettings,
       name := "filodb-cassandra",
-      baseDirectory in Test := file("."),   // since we have a config using FiloDB project root as relative path
+      Test / baseDirectory := file("."),   // since we have a config using FiloDB project root as relative path
       libraryDependencies ++= cassDeps
     )
 
@@ -111,15 +114,14 @@ object Submodules {
 
   lazy val kafka = (project in file("kafka"))
     .dependsOn(
-      core % "compile->compile; it->test",
+      core % "compile->compile",
       coordinator % "compile->compile; test->test"
     )
-    .configs(IntegrationTest, MultiJvm)
+    .configs(MultiJvm)
     .settings(
       name := "filodb-kafka",
       commonSettings,
       kafkaSettings,
-      itSettings,
       assemblySettings,
       libraryDependencies ++= kafkaDeps
     )
@@ -130,9 +132,9 @@ object Submodules {
       commonSettings,
       FiloSettings.testSettings,
       name := "spark-jobs",
-      fork in Test := true,
+      Test / fork := true,
       Test / classLoaderLayeringStrategy := ClassLoaderLayeringStrategy.Flat,
-      baseDirectory in Test := file("."),   // since we have a config using FiloDB project root as relative path
+      Test / baseDirectory := file("."),   // since we have a config using FiloDB project root as relative path
       assemblySettings,
       scalacOptions += "-language:postfixOps",
       libraryDependencies ++= sparkJobsDeps
@@ -210,9 +212,9 @@ object Submodules {
       name := "filodb-gateway",
       libraryDependencies ++= gatewayDeps,
       gatewayAssemblySettings,
-      PB.protoSources in Compile += baseDirectory.value / "src" / "main" / "protobuf",
-      PB.targets in Compile := Seq(
-        scalapb.gen() -> (sourceManaged in Compile).value
+      Compile / PB.protoSources += baseDirectory.value / "src" / "main" / "protobuf",
+      Compile / PB.targets := Seq(
+        scalapb.gen() -> (Compile / sourceManaged).value
       )
     )
 

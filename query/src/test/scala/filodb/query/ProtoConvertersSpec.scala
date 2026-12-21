@@ -401,7 +401,7 @@ class ProtoConvertersSpec extends AnyFunSpec with Matchers {
       rvs.map(rv => SerializedRangeVector.apply(rv, builder, recSchema, "someExecPlan", QueryStats()))
     ).toStreamingResponse(
       QueryConfig.unitTestingQueryConfig.copy(numRvsPerResultMessage = 3)).map(_.toProto)
-    val deserializedQueryResponse = streamingResponse.toIterator.toQueryResponse.asInstanceOf[QueryResult]
+    val deserializedQueryResponse = streamingResponse.iterator.toQueryResponse.asInstanceOf[QueryResult]
     // This deserializedQueryResponse should have the same order for the Rvs as the original
 
     deserializedQueryResponse.result.map(
@@ -452,7 +452,7 @@ class ProtoConvertersSpec extends AnyFunSpec with Matchers {
     val footer = StreamQueryResultFooter("someId", "planId", qStats, warnings, true, Some("Reason"))
 
     val response = Seq(header.toProto, streamingQueryBody.toProto, footer.toProto)
-      .toIterator.toQueryResponse.asInstanceOf[QueryResult]
+      .iterator.toQueryResponse.asInstanceOf[QueryResult]
 
     response.id shouldEqual "someId"
     response.resultSchema shouldEqual resultSchema
@@ -476,13 +476,13 @@ class ProtoConvertersSpec extends AnyFunSpec with Matchers {
 
 
     val response1 = Seq(header.toProto, streamingQueryBody.toProto, footer1.toProto)
-      .toIterator.toQueryResponse.asInstanceOf[QueryResult]
+      .iterator.toQueryResponse.asInstanceOf[QueryResult]
     response1.mayBePartial shouldEqual false
     response1.partialResultReason shouldEqual None
 
     // Case 3 Iter[StreamingResponse] to Missing header
     val response2 = Seq(streamingQueryBody.toProto, footer.toProto)
-        .toIterator.toQueryResponse.asInstanceOf[QueryResult]
+        .iterator.toQueryResponse.asInstanceOf[QueryResult]
 
     response2.id shouldEqual ""
     response2.resultSchema shouldEqual ResultSchema.empty
@@ -501,7 +501,7 @@ class ProtoConvertersSpec extends AnyFunSpec with Matchers {
     // Case 4 Iter[StreamingResponse] to Missing footer
 
     val response3 = Seq(header.toProto, streamingQueryBody.toProto)
-      .toIterator.toQueryResponse.asInstanceOf[QueryResult]
+      .iterator.toQueryResponse.asInstanceOf[QueryResult]
 
     response3.id shouldEqual "someId"
     response3.resultSchema shouldEqual resultSchema
@@ -521,7 +521,7 @@ class ProtoConvertersSpec extends AnyFunSpec with Matchers {
 
     val errorResponse = Seq(StreamQueryError("errorId", "planId", qStats,
                    new IllegalArgumentException("Exception")).toProto)
-      .toIterator.toQueryResponse.asInstanceOf[QueryError]
+      .iterator.toQueryResponse.asInstanceOf[QueryError]
 
     errorResponse.id shouldEqual "errorId"
     errorResponse.queryStats shouldEqual qStats

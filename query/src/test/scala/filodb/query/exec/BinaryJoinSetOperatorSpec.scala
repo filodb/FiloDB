@@ -287,8 +287,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
 
     val sampleRhsShuffled = scala.util.Random.shuffle(sampleInstance0.toList)
     val execPlan = SetOperatorExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),
-      new Array[ExecPlan](1),
+      Array(dummyPlan).toIndexedSeq,
+      new Array[ExecPlan](1).toIndexedSeq,
       BinaryOperator.LAND,
       None, Nil, "__name__", None)
 
@@ -326,8 +326,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
     val sampleRhsShuffled = scala.util.Random.shuffle(sampleInstance0.toList)
 
     val execPlan = SetOperatorExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),
-      new Array[ExecPlan](1),
+      Array(dummyPlan).toIndexedSeq,
+      new Array[ExecPlan](1).toIndexedSeq,
       BinaryOperator.LAND,
       None, Nil, "__name__", None)
 
@@ -367,8 +367,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
     val sampleRhsShuffled = scala.util.Random.shuffle(sampleProductionInstance0.toList)
 
     val execPlan = SetOperatorExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),
-      new Array[ExecPlan](1),
+      Array(dummyPlan).toIndexedSeq,
+      new Array[ExecPlan](1).toIndexedSeq,
       BinaryOperator.LAND,
       Some(Seq("instance", "job")), Nil, "__name__", None)
 
@@ -408,8 +408,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
     val sampleRhsShuffled = scala.util.Random.shuffle(sampleProductionInstance0.toList)
 
     val execPlan = SetOperatorExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),
-      new Array[ExecPlan](1),
+      Array(dummyPlan).toIndexedSeq,
+      new Array[ExecPlan](1).toIndexedSeq,
       BinaryOperator.LAND,
       Some(Seq("instance")), Nil, "__name__", None)
 
@@ -448,8 +448,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
     val sampleRhsShuffled = scala.util.Random.shuffle(sampleProductionInstance0.toList)
 
     val execPlan = SetOperatorExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),
-      new Array[ExecPlan](1),
+      Array(dummyPlan).toIndexedSeq,
+      new Array[ExecPlan](1).toIndexedSeq,
       BinaryOperator.LAND,
       None, Seq("group"), "__name__", None)
 
@@ -487,8 +487,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
 
     val sampleRhsShuffled = scala.util.Random.shuffle(sampleProductionInstance0.toList)
     val execPlan = SetOperatorExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),
-      new Array[ExecPlan](1),
+      Array(dummyPlan).toIndexedSeq,
+      new Array[ExecPlan](1).toIndexedSeq,
       BinaryOperator.LAND,
       None, Seq("group", "job"), "__name__", None)
 
@@ -526,8 +526,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
 
     val sampleRhsShuffled = scala.util.Random.shuffle(sampleNoKey.toList)
     val execPlan = SetOperatorExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),
-      new Array[ExecPlan](1),
+      Array(dummyPlan).toIndexedSeq,
+      new Array[ExecPlan](1).toIndexedSeq,
       BinaryOperator.LAND,
       Some(Seq("dummy")), Nil, "__name__", None)
 
@@ -547,8 +547,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
   }
 
   it("should not return LHS when op=LAND and LHS has no labels and RHS is empty") {
-    val execPlan = SetOperatorExec(QueryContext(), dummyDispatcher, Array(dummyPlan),
-                       new Array[ExecPlan](1), BinaryOperator.LAND, None, Nil, "__name__", None)
+    val execPlan = SetOperatorExec(QueryContext(), dummyDispatcher, Array(dummyPlan).toIndexedSeq,
+                       new Array[ExecPlan](1).toIndexedSeq, BinaryOperator.LAND, None, Nil, "__name__", None)
     val rvEmptyLabels = sampleHttpRequests
       // remove the labels from the key
       .map(rv => IteratorBackedRangeVector(new CustomRangeVectorKey(Map()), rv.rows(), rv.outputRange))
@@ -565,8 +565,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
 
     val sampleRhsShuffled = scala.util.Random.shuffle(sampleNoKey.toList)
     val execPlan = SetOperatorExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),
-      new Array[ExecPlan](1),
+      Array(dummyPlan).toIndexedSeq,
+      new Array[ExecPlan](1).toIndexedSeq,
       BinaryOperator.LAND,
       None, Seq("group", "instance", "job"), "__name__", None)
 
@@ -589,8 +589,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
 
     val sampleRhsShuffled = scala.util.Random.shuffle(sampleProduction.toList)
     val execPlan = SetOperatorExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),
-      new Array[ExecPlan](1),
+      Array(dummyPlan).toIndexedSeq,
+      new Array[ExecPlan](1).toIndexedSeq,
       BinaryOperator.LOR,
       None, Nil, "__name__", None)
 
@@ -619,8 +619,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
     val sampleRhsShuffled = scala.util.Random.shuffle(sampleInstance1.toList)
 
     val execPlan = SetOperatorExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),
-      new Array[ExecPlan](1),
+      Array(dummyPlan).toIndexedSeq,
+      new Array[ExecPlan](1).toIndexedSeq,
       BinaryOperator.LOR,
       None, Nil, "__name__", Some(RvRange(1, 0, 1)))
 
@@ -675,7 +675,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
     val expectedValues = List(301.0, 401.0, 701.0, 801.0, 200.0, 600.0)
 
     result.size shouldEqual 6
-    result.flatMap(_.key.labelValues.values.toSet).sorted sameElements expectedLabels.flatMap(_.toSet).sorted
+    result.flatMap(_.key.labelValues.toSeq).sortBy(_.toString) shouldEqual
+      expectedLabels.flatMap(_.toSeq).sortBy(_.toString)
     val actualValues = result.flatMap(_.rows().map(_.getDouble(1)).toSet).toSet
     expectedValues.toSet.diff(actualValues).isEmpty shouldEqual true
   }
@@ -685,8 +686,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
 
     // Query (http_requests{group="canary"} + 1) or on(instance) (http_requests or vector_matching_a)
     val execPlan1 = SetOperatorExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),
-      new Array[ExecPlan](1),
+      Array(dummyPlan).toIndexedSeq,
+      new Array[ExecPlan](1).toIndexedSeq,
       BinaryOperator.LOR,
       None, Nil, "__name__", Some(RvRange(1, 0, 1)))
 
@@ -707,8 +708,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
     }.filterNot(_.rows().forall(_.getDouble(1).isNaN))
 
     val execPlan2 = SetOperatorExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),
-      new Array[ExecPlan](1),
+      Array(dummyPlan).toIndexedSeq,
+      new Array[ExecPlan](1).toIndexedSeq,
       BinaryOperator.LOR,
       Some(Seq("instance")), Nil, "__name__", Some(RvRange(1, 0, 1)))
 
@@ -772,8 +773,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
 
     // Query (http_requests{group="canary"} + 1) or ignoring(l, group, job) (http_requests or vector_matching_a)
     val execPlan1 = SetOperatorExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),
-      new Array[ExecPlan](1),
+      Array(dummyPlan).toIndexedSeq,
+      new Array[ExecPlan](1).toIndexedSeq,
       BinaryOperator.LOR,
       None, Nil, "__name__", Some(RvRange(1, 0, 1)))
 
@@ -789,8 +790,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
       .toListL.runToFuture.futureValue
 
     val execPlan2 = SetOperatorExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),
-      new Array[ExecPlan](1),
+      Array(dummyPlan).toIndexedSeq,
+      new Array[ExecPlan](1).toIndexedSeq,
       BinaryOperator.LOR,
       None, Seq("l", "group", "job"), "__name__", Some(RvRange(1, 0, 1)))
 
@@ -850,8 +851,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
 
     val sampleRhsShuffled = scala.util.Random.shuffle(sampleInstance0.toList)
     val execPlan = SetOperatorExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),
-      new Array[ExecPlan](1),
+      Array(dummyPlan).toIndexedSeq,
+      new Array[ExecPlan](1).toIndexedSeq,
       BinaryOperator.LUnless,
       None, Nil, "__name__", None)
 
@@ -887,8 +888,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
 
     val sampleRhsShuffled = scala.util.Random.shuffle(sampleInstance0.toList)
     val execPlan = SetOperatorExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),
-      new Array[ExecPlan](1),
+      Array(dummyPlan).toIndexedSeq,
+      new Array[ExecPlan](1).toIndexedSeq,
       BinaryOperator.LUnless,
       Some(Seq("job")), Nil, "__name__", None)
 
@@ -920,8 +921,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
 
     val sampleRhsShuffled = scala.util.Random.shuffle(sampleInstance0.toList)
     val execPlan = SetOperatorExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),
-      new Array[ExecPlan](1),
+      Array(dummyPlan).toIndexedSeq,
+      new Array[ExecPlan](1).toIndexedSeq,
       BinaryOperator.LUnless,
       Some(Seq("job", "instance")), Nil, "__name__", None)
 
@@ -957,8 +958,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
 
     val sampleRhsShuffled = scala.util.Random.shuffle(sampleInstance0.toList)
     val execPlan = SetOperatorExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),
-      new Array[ExecPlan](1),
+      Array(dummyPlan).toIndexedSeq,
+      new Array[ExecPlan](1).toIndexedSeq,
       BinaryOperator.LUnless,
       Some(Seq("job")), Nil, "__name__", None)
 
@@ -991,8 +992,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
 
     val sampleRhsShuffled = scala.util.Random.shuffle(sampleInstance0.toList)
     val execPlan = SetOperatorExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),
-      new Array[ExecPlan](1),
+      Array(dummyPlan).toIndexedSeq,
+      new Array[ExecPlan](1).toIndexedSeq,
       BinaryOperator.LUnless,
       Some(Seq("job", "instance")), Nil, "__name__", None)
 
@@ -1027,8 +1028,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
   it("AND should not return rv's when RHS has only NaN") {
 
     val execPlan = SetOperatorExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),
-      new Array[ExecPlan](1),
+      Array(dummyPlan).toIndexedSeq,
+      new Array[ExecPlan](1).toIndexedSeq,
       BinaryOperator.LAND,
       None, Nil, "__name__", None)
 
@@ -1058,8 +1059,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
   it("AND should return only non NaN RangeVectors") {
 
     val execPlan = SetOperatorExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),
-      new Array[ExecPlan](1),
+      Array(dummyPlan).toIndexedSeq,
+      new Array[ExecPlan](1).toIndexedSeq,
       BinaryOperator.LAND,
       None, Nil, "__name__", None)
 
@@ -1086,8 +1087,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
   it("AND should return NaN when rhs sample has Nan even when LHS is not NaN ") {
 
     val execPlan = SetOperatorExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),
-      new Array[ExecPlan](1),
+      Array(dummyPlan).toIndexedSeq,
+      new Array[ExecPlan](1).toIndexedSeq,
       BinaryOperator.LAND,
       None, Nil, "__name__", None)
 
@@ -1116,14 +1117,14 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
 
   it ("should remove dupes in LHS and stitch before joining for LOR") {
 
-    def dataRows = Stream.from(0).map(n => new TransientRow(n.toLong, n.toDouble))
+    def dataRows = LazyList.from(0).map(n => new TransientRow(n.toLong, n.toDouble))
 
     val queryContext =
       QueryContext(plannerParams = PlannerParams(enforcedLimits = PerQueryLimits(joinQueryCardinality = 10)))
 
     val execPlan = SetOperatorExec(queryContext, dummyDispatcher,
-      Array(dummyPlan), // cannot be empty as some compose's rely on the schema
-      new Array[ExecPlan](1), // empty since we test compose, not execute or doExecute
+      Array(dummyPlan).toIndexedSeq, // cannot be empty as some compose's rely on the schema
+      new Array[ExecPlan](1).toIndexedSeq, // empty since we test compose, not execute or doExecute
      BinaryOperator.LOR,
       None, Nil, "__name__", None)
 
@@ -1169,13 +1170,13 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
 
   it ("should remove dupes in RHS and stitch before joining for LOR") {
 
-    def dataRows = Stream.from(0).map(n => new TransientRow(n.toLong, n.toDouble))
+    def dataRows = LazyList.from(0).map(n => new TransientRow(n.toLong, n.toDouble))
 
     val queryContext =
       QueryContext(plannerParams = PlannerParams(enforcedLimits = PerQueryLimits(joinQueryCardinality = 10)))
     val execPlan = SetOperatorExec(queryContext, dummyDispatcher,
-      Array(dummyPlan), // cannot be empty as some compose's rely on the schema
-      new Array[ExecPlan](1), // empty since we test compose, not execute or doExecute
+      Array(dummyPlan).toIndexedSeq, // cannot be empty as some compose's rely on the schema
+      new Array[ExecPlan](1).toIndexedSeq, // empty since we test compose, not execute or doExecute
       BinaryOperator.LOR,
       None, Nil, "__name__", None)
 
@@ -1220,13 +1221,13 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
 
   it ("should remove dupes in LHS and stitch before joining for LAND") {
 
-    def dataRows = Stream.from(0).map(n => new TransientRow(n.toLong, n.toDouble))
+    def dataRows = LazyList.from(0).map(n => new TransientRow(n.toLong, n.toDouble))
 
     val queryContext =
       QueryContext(plannerParams = PlannerParams(enforcedLimits = PerQueryLimits(joinQueryCardinality = 10)))
     val execPlan = SetOperatorExec(queryContext, dummyDispatcher,
-      Array(dummyPlan), // cannot be empty as some compose's rely on the schema
-      new Array[ExecPlan](1), // empty since we test compose, not execute or doExecute
+      Array(dummyPlan).toIndexedSeq, // cannot be empty as some compose's rely on the schema
+      new Array[ExecPlan](1).toIndexedSeq, // empty since we test compose, not execute or doExecute
       BinaryOperator.LAND,
       None, Nil, "__name__", None)
 
@@ -1270,13 +1271,13 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
 
   it ("should join with LAND when RHS has dupes") {
 
-    def dataRows = Stream.from(0).map(n => new TransientRow(n.toLong, n.toDouble))
+    def dataRows = LazyList.from(0).map(n => new TransientRow(n.toLong, n.toDouble))
 
     val queryContext =
       QueryContext(plannerParams = PlannerParams(enforcedLimits = PerQueryLimits(joinQueryCardinality = 10)))
     val execPlan = SetOperatorExec(queryContext, dummyDispatcher,
-      Array(dummyPlan), // cannot be empty as some compose's rely on the schema
-      new Array[ExecPlan](1), // empty since we test compose, not execute or doExecute
+      Array(dummyPlan).toIndexedSeq, // cannot be empty as some compose's rely on the schema
+      new Array[ExecPlan](1).toIndexedSeq, // empty since we test compose, not execute or doExecute
       BinaryOperator.LAND,
       None, Nil, "__name__", None)
 
@@ -1319,13 +1320,13 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
 
   it ("should join with LUNLESS when RHS has dupes") {
 
-    def dataRows = Stream.from(0).map(n => new TransientRow(n.toLong, n.toDouble))
+    def dataRows = LazyList.from(0).map(n => new TransientRow(n.toLong, n.toDouble))
 
     val queryContext =
       QueryContext(plannerParams = PlannerParams(enforcedLimits = PerQueryLimits(joinQueryCardinality = 10)))
     val execPlan = SetOperatorExec(queryContext, dummyDispatcher,
-      Array(dummyPlan), // cannot be empty as some compose's rely on the schema
-      new Array[ExecPlan](1), // empty since we test compose, not execute or doExecute
+      Array(dummyPlan).toIndexedSeq, // cannot be empty as some compose's rely on the schema
+      new Array[ExecPlan](1).toIndexedSeq, // empty since we test compose, not execute or doExecute
       BinaryOperator.LUnless,
       None, Nil, "__name__", None)
 
@@ -1368,13 +1369,13 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
 
   it ("should remove dupes in LHS and stitch before joining for LUNLESS") {
 
-    def dataRows = Stream.from(0).map(n => new TransientRow(n.toLong, n.toDouble))
+    def dataRows = LazyList.from(0).map(n => new TransientRow(n.toLong, n.toDouble))
 
     val queryContext =
       QueryContext(plannerParams = PlannerParams(enforcedLimits = PerQueryLimits(joinQueryCardinality = 10)))
     val execPlan = SetOperatorExec(queryContext, dummyDispatcher,
-      Array(dummyPlan), // cannot be empty as some compose's rely on the schema
-      new Array[ExecPlan](1), // empty since we test compose, not execute or doExecute
+      Array(dummyPlan).toIndexedSeq, // cannot be empty as some compose's rely on the schema
+      new Array[ExecPlan](1).toIndexedSeq, // empty since we test compose, not execute or doExecute
       BinaryOperator.LUnless,
       None, Nil, "__name__", None)
 
@@ -1468,8 +1469,8 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
     val queryContext =
       QueryContext(plannerParams = PlannerParams(enforcedLimits = PerQueryLimits(joinQueryCardinality = 10)))
     val execPlan = SetOperatorExec(queryContext, dummyDispatcher,
-      Array(dummyPlan), // cannot be empty as some compose's rely on the schema
-      new Array[ExecPlan](1), // empty since we test compose, not execute or doExecute
+      Array(dummyPlan).toIndexedSeq, // cannot be empty as some compose's rely on the schema
+      new Array[ExecPlan](1).toIndexedSeq, // empty since we test compose, not execute or doExecute
       BinaryOperator.LAND,
       None, Nil, "__name__", None)
 
@@ -1825,7 +1826,7 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
     val result1 = execPlan1.compose(Observable.fromIterable(Seq((lhs, 0), (rhs, 1))), resSchemaTask, querySession)
       .toListL.runToFuture.futureValue
     result1.tail shouldEqual Nil
-    val res = result1.head.rows.map(r => (r.getLong(0), r.getDouble(1).toString)).toList
+    val res = result1.head.rows().map(r => (r.getLong(0), r.getDouble(1).toString)).toList
     res shouldEqual expected.rows.map(r => (r.getLong(0), r.getDouble(1).toString)).toList
   }
 

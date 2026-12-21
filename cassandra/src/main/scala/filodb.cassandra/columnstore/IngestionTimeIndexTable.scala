@@ -122,7 +122,7 @@ sealed class IngestionTimeIndexTable(val dataset: DatasetRef,
                          .setFetchSize(fetchSize)
       new RetryWithExpBackOffIterator(session.execute(stmt).iterator.asScala)
         .map { row => row.getBytes("partition") }
-        .toStream.distinct // removes duplicate consecutive partKeys
+        .distinct // removes duplicate consecutive partKeys
     }
   }
 

@@ -2,6 +2,7 @@ package filodb.memory.data
 
 import java.util.concurrent.ConcurrentHashMap
 
+import scala.annotation.nowarn
 import scala.collection.mutable.{HashMap, Map}
 import scala.concurrent.duration._
 
@@ -45,6 +46,8 @@ import filodb.memory.format.UnsafeUtils
 object ChunkMap extends StrictLogging {
   private val _logger = logger
 
+  // Unsafe field offsets are deprecated since JDK 18, but VarHandle replacements are slower on this hot path
+  @nowarn("cat=deprecation")
   private val lockStateOffset = UnsafeUtils.unsafe.objectFieldOffset(
     classOf[ChunkMap].getDeclaredField("lockState"))
 

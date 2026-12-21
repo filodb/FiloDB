@@ -50,7 +50,7 @@ class BinaryOperatorSpec extends AnyFunSpec with Matchers with ScalaFutures {
       Map(ZeroCopyUTF8String("ignore") -> ZeroCopyUTF8String("ignore")))
 
     val samples: Array[RangeVector] = Array.fill(100)(new RangeVector {
-      val data: Stream[TransientRow] = Stream.from(0).map { n =>
+      val data: LazyList[TransientRow] = LazyList.from(0).map { n =>
         new TransientRow(n.toLong, rand.nextDouble())
       }.take(20)
 

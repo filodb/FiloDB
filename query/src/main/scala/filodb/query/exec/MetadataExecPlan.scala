@@ -66,7 +66,7 @@ trait MetadataDistConcatExec extends NonLeafExecPlan with MetadataExecPlan {
         }
       }
       IteratorBackedRangeVector(new CustomRangeVectorKey(Map.empty),
-        UTF8MapIteratorRowReader(metadataResult.toIterator), None)
+        UTF8MapIteratorRowReader(metadataResult.iterator), None)
     }
     Observable.fromTask(taskOfResults)
   }
@@ -157,7 +157,7 @@ final case class LabelValuesDistConcatExec(queryContext: QueryContext,
             .asInstanceOf[Iterator[Map[ZeroCopyUTF8String, ZeroCopyUTF8String]]]
         }
         IteratorBackedRangeVector(new CustomRangeVectorKey(Map.empty),
-          UTF8MapIteratorRowReader(metadataResult.toIterator), None)
+          UTF8MapIteratorRowReader(metadataResult.iterator), None)
       } else {
         val metadataResult = scala.collection.mutable.Set.empty[String]
         resp.foreach { result =>
@@ -211,7 +211,7 @@ final class LabelCardinalityPresenter(val funcParams: Seq[FuncArgs]  = Nil) exte
           // .view.mapValues: Scala 2.13 deprecated Map.mapValues (returns lazy view); use explicit .view first
           val sketchMapIterator = (sketchMap.view.mapValues {
             sketch => ZeroCopyUTF8String(Math.round(CpcSketch.heapify(sketch.bytes).getEstimate).toInt.toString)}.toMap
-            :: Nil).toIterator
+            :: Nil).iterator
       IteratorBackedRangeVector(rv.key, UTF8MapIteratorRowReader(sketchMapIterator), None)
       })
   }
@@ -341,7 +341,7 @@ final case class LabelCardinalityReduceExec(queryContext: QueryContext,
           // using heap data structures or get a clean oneliner to achieve it.
           if (metaDataMutableMap.isEmpty) {
             Observable.now(IteratorBackedRangeVector(CustomRangeVectorKey(Map.empty),
-              UTF8MapIteratorRowReader(List.empty.toIterator), None))
+              UTF8MapIteratorRowReader(List.empty.iterator), None))
           } else {
             val x = for ((key, sketchMap) <- metaDataMutableMap) yield {
               val labelSketchMapIterator = sketchRows(sketchMap, maxRecordContainerSize(querySession.queryConfig))

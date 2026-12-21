@@ -487,7 +487,7 @@ class PartKeyLuceneIndex(ref: DatasetRef,
       val indexReader = searcher.getIndexReader
       val segments = indexReader.leaves()
       val iter = segments.asScala.iterator.flatMap { segment =>
-        segment.reader().getFieldInfos.asScala.toIterator.map(_.name)
+        segment.reader().getFieldInfos.asScala.iterator.map(_.name)
       }.filterNot { n => ignoreIndexNames.contains(n) || n.startsWith(FACET_FIELD_PREFIX) }
       ret = iter.take(limit).toSeq
     }
@@ -750,7 +750,7 @@ class PartKeyLuceneIndex(ref: DatasetRef,
 
 protected class LuceneQueryBuilder extends PartKeyQueryBuilder {
 
-  private val stack: mutable.ArrayStack[BooleanQuery.Builder] = mutable.ArrayStack()
+  private val stack: mutable.Stack[BooleanQuery.Builder] = mutable.Stack()
 
   private def toLuceneOccur(occur: PartKeyQueryOccur): Occur = {
     occur match {

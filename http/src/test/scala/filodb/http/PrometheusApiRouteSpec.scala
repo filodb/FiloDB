@@ -54,7 +54,7 @@ class PrometheusApiRouteSpec(ignore: String) extends AnyFunSpec with ScalatestRo
 
   val cluster = FilodbCluster(system)
   val probe = TestProbe()
-  implicit val timeout = RouteTestTimeout(20.minute)
+  implicit val timeout: akka.http.scaladsl.testkit.RouteTestTimeout = RouteTestTimeout(20.minute)
   cluster.coordinatorActor
   cluster.join()
   val clusterProxy = cluster.clusterSingleton(ClusterRole.Server, None)

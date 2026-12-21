@@ -2,6 +2,8 @@ package filodb.memory.format
 
 import java.nio.ByteBuffer
 
+import scala.annotation.nowarn
+
 import com.kenai.jffi.MemoryIO
 import org.agrona.DirectBuffer
 import spire.implicits.cforRange
@@ -27,7 +29,7 @@ object UnsafeUtils {
 
   // These are specific to JDK8, definitely not guaranteed for other versions
   // In JDK 21, objectFieldOffset(Field) is deprecated, but we need it for ByteBuffer internal access
-  @SuppressWarnings(Array("deprecation"))
+  @nowarn("cat=deprecation")
   private def getFieldOffset(fieldName: String): Long = {
     unsafe.objectFieldOffset(classOf[ByteBuffer].getDeclaredField(fieldName))
   }

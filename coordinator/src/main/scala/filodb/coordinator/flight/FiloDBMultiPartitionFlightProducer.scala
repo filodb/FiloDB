@@ -4,6 +4,8 @@ import java.util
 import java.util.{Collections, Optional}
 import java.util.concurrent.ExecutorService
 
+import scala.annotation.nowarn
+
 import com.typesafe.config.Config
 import io.grpc.BindableService
 import monix.eval.Task
@@ -109,6 +111,8 @@ object FiloDBMultiPartitionFlightProducer {
                           executor: ExecutorService,
                           completionListener: QueryCompletionListener = QueryCompletionListener.NoOp
                          ): BindableService = {
+    // FlightGrpcUtils.createFlightService still only accepts the deprecated ServerAuthHandler
+    @nowarn("cat=deprecation")
     val noAuthHandler = new ServerAuthHandler {
       override def isValid(token: Array[Byte]): Optional[String] = Optional.of("")
 

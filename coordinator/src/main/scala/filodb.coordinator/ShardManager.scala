@@ -41,7 +41,7 @@ private[coordinator] final class ShardManager(settings: FilodbSettings,
     if (settings.config.getBoolean("shard-key-level-ingestion-metrics-enabled")) {
       val inst = TenantIngestionMetering(
                    settings,
-                   () => { _datasetInfo.map{ case (dsRef, _) => dsRef}.toIterator },
+                   () => { _datasetInfo.map{ case (dsRef, _) => dsRef}.iterator },
                    () => { _coordinators.head._2 })
       inst.schedulePeriodicPublishJob()
       Some(inst)

@@ -13,7 +13,7 @@ sealed trait Filter {
 
 object Filter {
   final case class Equals(value: Any) extends Filter {
-    override def filterFunc: Any => Boolean = (item: Any) => value.equals(item)
+    override def filterFunc: Any => Boolean = (item: Any) => value.asInstanceOf[AnyRef].equals(item)
     val operatorString: String = "="
     def valuesStrings: Set[Any] = Set(value)
   }
@@ -33,7 +33,7 @@ object Filter {
   }
 
   final case class NotEquals(value: Any) extends Filter {
-    override def filterFunc: (Any) => Boolean = (item: Any) => !value.equals(item)
+    override def filterFunc: (Any) => Boolean = (item: Any) => !value.asInstanceOf[AnyRef].equals(item)
     val operatorString: String = "!="
     def valuesStrings: Set[Any] = Set(value)
   }

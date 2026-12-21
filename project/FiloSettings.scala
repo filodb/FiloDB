@@ -49,19 +49,13 @@ object FiloSettings {
 
   lazy val styleSettings = Seq(
     scalastyleFailOnError := true,
-    testScalastyle := scalastyle.in(Test).toTask("").value,
+    testScalastyle := (Test / scalastyle).toTask("").value,
     // (scalastyleConfig in Test) := "scalastyle-test-config.xml",
     // This is disabled for now, cannot get ScalaStyle to recognize the file above for some reason :/
     // (test in Test) <<= (test in Test) dependsOn testScalastyle,
-    compileScalastyle := scalastyle.in(Compile).toTask("").value,
+    compileScalastyle := (Compile / scalastyle).toTask("").value,
     // Is running this on compile too much?
-    (compile in Test) := ((compile in Test) dependsOn compileScalastyle).value)
-
-  lazy val evictionSettings = Seq(
-    evictionWarningOptions in update := EvictionWarningOptions.default
-      .withWarnTransitiveEvictions(false)
-      .withWarnDirectEvictions(false)
-      .withWarnScalaVersionEviction(false))
+    (Test / compile) := ((Test / compile) dependsOn compileScalastyle).value)
 
   lazy val lintSettings = Seq(
     scalacOptions ++= Seq(
@@ -93,7 +87,6 @@ object FiloSettings {
     compilerSettings ++
       lintSettings ++
       styleSettings ++
-      evictionSettings ++
       consoleSettings
 
   // JDK 21 module system opens required for Kryo serialization and other internal Java class access
@@ -122,9 +115,9 @@ object FiloSettings {
   )
 
   lazy val testSettings = Seq(
-    parallelExecution in Test := false,
-    fork in Test := true,
-    testOptions in Test += Tests.Argument(TestFrameworks.ScalaTest, "-oF"),
+    Test / parallelExecution := false,
+    Test / fork := true,
+    Test / testOptions += Tests.Argument(TestFrameworks.ScalaTest, "-oF"),
     // Uncomment below to debug Typesafe Config file loading
     // javaOptions ++= List("-Xmx2G", "-Dconfig.trace=loads"),
     // Make Akka tests more resilient esp for CI/CD/Travis/etc.
@@ -133,7 +126,7 @@ object FiloSettings {
     // in Travis with `sudo: false`.
     // See https://github.com/sbt/sbt/issues/653
     // and https://github.com/travis-ci/travis-ci/issues/3775
-    concurrentRestrictions in Global := Seq(
+    Global / concurrentRestrictions := Seq(
       // Tags.limit(Tags.CPU, java.lang.Runtime.getRuntime().availableProcessors()),
       Tags.limit(Tags.CPU, 1),
       // limit to 1 concurrent test task, even across sub-projects
@@ -143,27 +136,19 @@ object FiloSettings {
       Tags.limitSum(1, Tags.Test, Tags.Untagged))
   )
 
-  lazy val itSettings = Defaults.itSettings ++ Seq(
-    fork in IntegrationTest := true,
-
-    parallelExecution in IntegrationTest := false,
-
-    internalDependencyClasspath in IntegrationTest := (Classpaths.concat(
-      internalDependencyClasspath in IntegrationTest, exportedProducts in Test)).value)
-
   lazy val multiJvmSettings = SbtMultiJvm.multiJvmSettings ++ Seq(
     // javaOptions in MultiJvm controls the sbt controller process only.
     // multiJvmJvmOptions (jvmOptions) controls each spawned multi-JVM node process.
-    javaOptions in MultiJvm := Seq("-Xmx2G", "-Dakka.test.timefactor=3") ++ jdk21ModuleOpens,
-    multiJvmJvmOptions in MultiJvm := Seq("-Xmx2G", "-Dakka.test.timefactor=3") ++ jdk21ModuleOpens,
-    compile in MultiJvm := ((compile in MultiJvm) triggeredBy (compile in Test)).value)
+    MultiJvm / javaOptions := Seq("-Xmx2G", "-Dakka.test.timefactor=3") ++ jdk21ModuleOpens,
+    MultiJvm / multiJvmJvmOptions := Seq("-Xmx2G", "-Dakka.test.timefactor=3") ++ jdk21ModuleOpens,
+    MultiJvm / compile := ((MultiJvm / compile) triggeredBy (Test / compile)).value)
 
   lazy val testMultiJvmToo = Seq(
     // make sure that MultiJvm tests are executed by the default test target,
     // and combine the results from ordinary test and multi-jvm tests
-    executeTests in Test := {
-      val testResults = (executeTests in Test).value
-      val multiNodeResults = (executeTests in MultiJvm).value
+    Test / executeTests := {
+      val testResults = (Test / executeTests).value
+      val multiNodeResults = (MultiJvm / executeTests).value
       // passed, failed, error
       // 0, 1, 2
       val overall =
@@ -193,7 +178,7 @@ object FiloSettings {
           runPolicy = Tests.SubProcess(ForkOptions()))
       }
 
-    Seq(testGrouping in Test := ((definedTests in Test) map jvmPerTest).value)
+    Seq(Test / testGrouping := ((Test / definedTests) map jvmPerTest).value)
   }
 
   // NOTE: The -Xms1g and using RemoteActorRefProvider (no Cluster startup) both help CLI startup times
@@ -244,12 +229,12 @@ object FiloSettings {
 
   lazy val kafkaSettings = Seq(
 
-    aggregate in update := false,
+    update / aggregate := false,
 
     updateOptions := updateOptions.value.withCachedResolution(true))
 
   lazy val assemblySettings = Seq(
-    assemblyMergeStrategy in assembly := {
+    assembly / assemblyMergeStrategy := {
       case PathList("com", "esotericsoftware", xs @ _*) => MergeStrategy.first
       case PathList("scala", "collection", "compat", xs @ _*) => MergeStrategy.first
       case PathList("scala", "annotation", "nowarn.class") => MergeStrategy.first
@@ -269,15 +254,15 @@ object FiloSettings {
       case PathList("scala", "jdk", xs @ _*) => MergeStrategy.first
       case PathList("scala", "util", "control", "compat", xs @ _*) => MergeStrategy.first
       case x =>
-        val oldStrategy = (assemblyMergeStrategy in assembly).value
+        val oldStrategy = (assembly / assemblyMergeStrategy).value
         oldStrategy(x)
     },
-    assemblyShadeRules in assembly := Seq(
+    assembly / assemblyShadeRules := Seq(
       ShadeRule.rename("com.datastax.driver.**" -> "filodb.datastax.driver.@1").inAll,
       ShadeRule.rename("com.google.common.**" -> "filodb.com.google.common.@1").inAll,
       ShadeRule.rename("org.apache.http.**" -> "filodb.org.apache.http.@1").inAll
     ),
-    test in assembly := {} //noisy for end-user since the jar is not available and user needs to build the project locally
+    assembly / test := {} //noisy for end-user since the jar is not available and user needs to build the project locally
   )
 
   lazy val assemblyExcludeScala = assemblySettings ++ Seq(
@@ -291,13 +276,13 @@ object FiloSettings {
 
   // builds timeseries-gen as a fat jar so it can be executed for development test scenarios
   lazy val gatewayAssemblySettings = assemblySettings ++ Seq(
-    assemblyJarName in assembly := s"gateway-${version.value}"
+    assembly / assemblyJarName := s"gateway-${version.value}"
   )
 
 
   lazy val moduleSettings = Seq(
 
-    cancelable in Global := true,
+    Global / cancelable := true,
 
     scalaModuleInfo := scalaModuleInfo.value map {_.withOverrideScalaVersion(true)}
   )

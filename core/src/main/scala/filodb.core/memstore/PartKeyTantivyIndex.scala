@@ -128,7 +128,7 @@ class PartKeyTantivyIndex(ref: DatasetRef,
 
   override def removePartKeys(partIds: Buffer[Int]): Unit = {
     if (!partIds.isEmpty) {
-      TantivyNativeMethods.removePartKeys(indexHandle, partIds.toArray)
+      TantivyNativeMethods.removePartKeys(indexHandle, partIds.toArray())
     }
   }
 

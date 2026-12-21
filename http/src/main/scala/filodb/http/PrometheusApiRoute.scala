@@ -48,9 +48,9 @@ class PrometheusApiRoute(nodeCoord: ActorRef, settings: HttpSettings)(implicit a
     // If partialResults query parameter value is not specified, value from config is used
     path( "api" / "v1" / "query_range") {
       get {
-        parameter(('query.as[String], 'start.as[Double], 'end.as[Double], 'histogramMap.as[Boolean].?,
-          'step.as[Int], 'explainOnly.as[Boolean].?, 'verbose.as[Boolean].?, 'spread.as[Int].?,
-          'allowPartialResults.as[Boolean].?))
+        parameter(("query".as[String], "start".as[Double], "end".as[Double], "histogramMap".as[Boolean].?,
+          "step".as[Int], "explainOnly".as[Boolean].?, "verbose".as[Boolean].?, "spread".as[Int].?,
+          "allowPartialResults".as[Boolean].?))
         { (query, start, end, histMap, step, explainOnly, verbose, spread, partialResults) =>
           val logicalPlan = Parser.queryRangeToLogicalPlan(query, TimeStepParams(start.toLong, step, end.toLong))
 
@@ -67,8 +67,8 @@ class PrometheusApiRoute(nodeCoord: ActorRef, settings: HttpSettings)(implicit a
     // [Instant Queries](https://prometheus.io/docs/prometheus/latest/querying/api/#instant-queries)
     path( "api" / "v1" / "query") {
       get {
-        parameter(('query.as[String], 'time.as[Double], 'explainOnly.as[Boolean].?, 'verbose.as[Boolean].?,
-          'spread.as[Int].?, 'histogramMap.as[Boolean].?, 'step.as[Double].?, 'allowPartialResults.as[Boolean].?))
+        parameter(("query".as[String], "time".as[Double], "explainOnly".as[Boolean].?, "verbose".as[Boolean].?,
+          "spread".as[Int].?, "histogramMap".as[Boolean].?, "step".as[Double].?, "allowPartialResults".as[Boolean].?))
         { (query, time, explainOnly, verbose, spread, histMap, step, partialResults) =>
           val stepLong = step.map(_.toLong).getOrElse(0L)
           val logicalPlan = Parser.queryToLogicalPlan(query, time.toLong, stepLong)
@@ -84,8 +84,9 @@ class PrometheusApiRoute(nodeCoord: ActorRef, settings: HttpSettings)(implicit a
     // [Label names](https://prometheus.io/docs/prometheus/latest/querying/api/#getting-label-names)
     path( "api" / "v1" / "labels") {
       get {
-        parameter(("match[]".as[String], 'start.as[Double].?, 'end.as[Double].?,
-          'explainOnly.as[Boolean].?, 'verbose.as[Boolean].?, 'spread.as[Int].?, 'allowPartialResults.as[Boolean].?))
+        parameter(("match[]".as[String], "start".as[Double].?, "end".as[Double].?,
+          "explainOnly".as[Boolean].?, "verbose".as[Boolean].?, "spread".as[Int].?,
+          "allowPartialResults".as[Boolean].?))
         { (query, start, end, explainOnly, verbose, spread, partialResults) =>
           val currentTimeInSecs = System.currentTimeMillis()/1000
           val startLong = start.map(_.toLong).getOrElse(currentTimeInSecs - ONE_DAY_IN_SECS)
@@ -104,8 +105,8 @@ class PrometheusApiRoute(nodeCoord: ActorRef, settings: HttpSettings)(implicit a
     // TODO Why did we deviate from Prom by taking match param as comma separated key-values instead of PromQL selector?
     path ("api" / "v1" / "label" / Segment / "values") { label: String =>
       get {
-        parameter(("match[]".as[String].?, 'start.as[Double].?, 'end.as[Double].?, 'explainOnly.as[Boolean].?,
-          'allowPartialResults.as[Boolean].?))
+        parameter(("match[]".as[String].?, "start".as[Double].?, "end".as[Double].?, "explainOnly".as[Boolean].?,
+          "allowPartialResults".as[Boolean].?))
         { (query, start, end, explainOnly, partialResults) =>
           val currentTimeInSecs = System.currentTimeMillis()/1000
           val startLong = start.map(_.toLong).getOrElse(currentTimeInSecs - ONE_DAY_IN_SECS)

@@ -108,37 +108,37 @@ class LabelStatsKafkaProducerSpec extends AnyFunSpec with Matchers with BeforeAn
       )
 
       val json = msg.asJson.noSpaces
-      val parsed = parse(json).right.get
+      val parsed = parse(json).toOption.get
 
       // Verify all message-level fields exist with correct names
-      parsed.hcursor.get[String]("workspaceId").right.get shouldBe "test-workspace"
-      parsed.hcursor.get[String]("mosaicPartition").right.get shouldBe "us-east-1-p1"
-      parsed.hcursor.get[String]("nsGroup").right.get shouldBe "All"
-      parsed.hcursor.get[String]("jobTimestamp").right.get shouldBe "2024-01-01T12:00:00Z"
+      parsed.hcursor.get[String]("workspaceId").toOption.get shouldBe "test-workspace"
+      parsed.hcursor.get[String]("mosaicPartition").toOption.get shouldBe "us-east-1-p1"
+      parsed.hcursor.get[String]("nsGroup").toOption.get shouldBe "All"
+      parsed.hcursor.get[String]("jobTimestamp").toOption.get shouldBe "2024-01-01T12:00:00Z"
 
       // Verify labels array encoding
-      val labels = parsed.hcursor.downField("labels").as[List[io.circe.Json]].right.get
+      val labels = parsed.hcursor.downField("labels").as[List[io.circe.Json]].toOption.get
       labels should have size 2
 
       // Verify first label - all fields
       val label1 = labels.head
-      label1.hcursor.get[String]("labelName").right.get shouldBe "pod"
-      label1.hcursor.get[Long]("ats1h").right.get shouldBe 100L
-      label1.hcursor.get[Long]("ats3d").right.get shouldBe 250L
-      label1.hcursor.get[Long]("ats7d").right.get shouldBe 400L
-      label1.hcursor.get[String]("sketchLabelCard1h").right.get shouldBe "AQEB"
-      label1.hcursor.get[String]("sketchLabelCard3d").right.get shouldBe "AQEC"
-      label1.hcursor.get[String]("sketchLabelCard7d").right.get shouldBe "AQED"
+      label1.hcursor.get[String]("labelName").toOption.get shouldBe "pod"
+      label1.hcursor.get[Long]("ats1h").toOption.get shouldBe 100L
+      label1.hcursor.get[Long]("ats3d").toOption.get shouldBe 250L
+      label1.hcursor.get[Long]("ats7d").toOption.get shouldBe 400L
+      label1.hcursor.get[String]("sketchLabelCard1h").toOption.get shouldBe "AQEB"
+      label1.hcursor.get[String]("sketchLabelCard3d").toOption.get shouldBe "AQEC"
+      label1.hcursor.get[String]("sketchLabelCard7d").toOption.get shouldBe "AQED"
 
       // Verify second label - all fields
       val label2 = labels(1)
-      label2.hcursor.get[String]("labelName").right.get shouldBe "instance"
-      label2.hcursor.get[Long]("ats1h").right.get shouldBe 50L
-      label2.hcursor.get[Long]("ats3d").right.get shouldBe 150L
-      label2.hcursor.get[Long]("ats7d").right.get shouldBe 300L
-      label2.hcursor.get[String]("sketchLabelCard1h").right.get shouldBe "XXYY"
-      label2.hcursor.get[String]("sketchLabelCard3d").right.get shouldBe "AABB"
-      label2.hcursor.get[String]("sketchLabelCard7d").right.get shouldBe "CCDD"
+      label2.hcursor.get[String]("labelName").toOption.get shouldBe "instance"
+      label2.hcursor.get[Long]("ats1h").toOption.get shouldBe 50L
+      label2.hcursor.get[Long]("ats3d").toOption.get shouldBe 150L
+      label2.hcursor.get[Long]("ats7d").toOption.get shouldBe 300L
+      label2.hcursor.get[String]("sketchLabelCard1h").toOption.get shouldBe "XXYY"
+      label2.hcursor.get[String]("sketchLabelCard3d").toOption.get shouldBe "AABB"
+      label2.hcursor.get[String]("sketchLabelCard7d").toOption.get shouldBe "CCDD"
     }
   }
 

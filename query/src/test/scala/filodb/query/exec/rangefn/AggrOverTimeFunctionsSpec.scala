@@ -277,7 +277,7 @@ trait RawDataWindowingSpec extends AnyFunSpec with Matchers with BeforeAndAfter 
 
   // Designed explicitly to work with linearHistSeries records and histDataset from MachineMetricsData
   def histogramRV(numSamples: Int = 100, numBuckets: Int = 8, infBucket: Boolean = false):
-  (Stream[Seq[Any]], RawDataRangeVector) =
+  (LazyList[Seq[Any]], RawDataRangeVector) =
     MMD.histogramRV(defaultStartTS, pubFreq, numSamples, numBuckets, infBucket)
 
   def chunkedWindowIt(data: Seq[Double],
@@ -695,7 +695,7 @@ class AggrOverTimeFunctionsSpec extends RawDataWindowingSpec {
       }
       java.util.Arrays.sort(diffFromMedians.elems.asInstanceOf[Array[Double]], 0, diffFromMedians.length)
       val (weight, upperIndex, lowerIndex) = QuantileOverTimeFunction.calculateRank(0.5, diffFromMedians.length)
-      iter = diffFromMedians.iterator
+      iter = diffFromMedians.iterator()
       diffFromMedians(lowerIndex) * (1 - weight) + diffFromMedians(upperIndex) * weight
     }
 
@@ -1519,7 +1519,7 @@ class AggrOverTimeFunctionsSpec extends RawDataWindowingSpec {
                  querySession, row)
 
     // Get the result
-    val answer = it.next
+    val answer = it.next()
     val answerHist = answer.getHistogram(1)
 
     // Verify histogram structure
@@ -1567,7 +1567,7 @@ class AggrOverTimeFunctionsSpec extends RawDataWindowingSpec {
                                         new CumulativeHistRateAndMinMaxFunction(5, 4).asInstanceOf[ChunkedRangeFunction[TransientHistRow]], querySession, row)
 
     // Should handle the reset and produce valid rate
-    val result = it.next
+    val result = it.next()
     val resultHist = result.getHistogram(1)
 
     // Verify histogram rate is calculated correctly despite reset
@@ -1841,10 +1841,10 @@ class AggrOverTimeFunctionsSpec extends RawDataWindowingSpec {
     val firstBuckets = Array[Long](1, 2, 3, 4, 5, 10, 50, 100)
     val secondBuckets = Array[Long](2, 4, 6, 8, 10, 20, 100, 1100)
 
-    val histData = Stream(
-      Seq(startTS, 161L, 161L, bv.LongHistogram(bucketScheme, firstBuckets), minVal, maxVal,
+    val histData = LazyList(
+      Seq[Any](startTS, 161L, 161L, bv.LongHistogram(bucketScheme, firstBuckets), minVal, maxVal,
           "request-latency", MMD.extraTags ++ Map("_ws_".utf8 -> "demo".utf8, "_ns_".utf8 -> "testapp".utf8, "dc".utf8 -> "0".utf8)),
-      Seq(endTS, 1161L, 1161L, bv.LongHistogram(bucketScheme, secondBuckets), minVal, maxVal,
+      Seq[Any](endTS, 1161L, 1161L, bv.LongHistogram(bucketScheme, secondBuckets), minVal, maxVal,
           "request-latency", MMD.extraTags ++ Map("_ws_".utf8 -> "demo".utf8, "_ns_".utf8 -> "testapp".utf8, "dc".utf8 -> "0".utf8))
     )
 
@@ -1925,10 +1925,10 @@ class AggrOverTimeFunctionsSpec extends RawDataWindowingSpec {
     val firstBuckets = Array[Long](1000, 50, 10, 5, 4, 3, 2, 1)
     val secondBuckets = Array[Long](2000, 100, 20, 10, 8, 6, 4, 2)
 
-    val histData = Stream(
-      Seq(startTS, 1075L, 1075L, bv.LongHistogram(bucketScheme, firstBuckets), minVal, maxVal,
+    val histData = LazyList(
+      Seq[Any](startTS, 1075L, 1075L, bv.LongHistogram(bucketScheme, firstBuckets), minVal, maxVal,
           "request-latency", MMD.extraTags ++ Map("_ws_".utf8 -> "demo".utf8, "_ns_".utf8 -> "testapp".utf8, "dc".utf8 -> "0".utf8)),
-      Seq(endTS, 2150L, 2150L, bv.LongHistogram(bucketScheme, secondBuckets), minVal, maxVal,
+      Seq[Any](endTS, 2150L, 2150L, bv.LongHistogram(bucketScheme, secondBuckets), minVal, maxVal,
           "request-latency", MMD.extraTags ++ Map("_ws_".utf8 -> "demo".utf8, "_ns_".utf8 -> "testapp".utf8, "dc".utf8 -> "0".utf8))
     )
 
@@ -2328,7 +2328,7 @@ class AggrOverTimeFunctionsSpec extends RawDataWindowingSpec {
       combinedFunc, querySession) {
       var sampleToEmit: HistAvgAggTransientRow = new HistAvgAggTransientRow()
     }
-    val result = it.next
+    val result = it.next()
 
     result.getDouble(1) shouldEqual expectedSumRate +- errorOk
     result.getDouble(2) shouldEqual expectedCountRate +- errorOk

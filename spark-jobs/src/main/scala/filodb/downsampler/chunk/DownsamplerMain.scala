@@ -328,7 +328,7 @@ class Downsampler(settings: DownsamplerSettings) extends Serializable {
     jobCompletedNoTags.increment()
     val downsampleHourStartGauge = FilodbMetrics.gauge("chunk-downsampler-period-start-hour",
       Map("downsamplePeriod" -> downsamplePeriodStr))
-    downsampleHourStartGauge.update(userTimeStart / 1000 / 60 / 60)
+    downsampleHourStartGauge.update((userTimeStart / 1000 / 60 / 60).toDouble)
     if (settings.shouldSleepForMetricsFlush)
       Thread.sleep(62000) // quick & dirty hack to ensure that the completed metric gets published
     spark

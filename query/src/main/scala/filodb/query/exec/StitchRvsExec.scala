@@ -49,15 +49,15 @@ object StitchRvsExec {
     extends RangeVectorCursor {
     private val weight = math.pow(10, toleranceNumDecimal)
     private val bVectors = vectors.map(_.buffered)
-    val mins = new mutable.ArrayBuffer[BufferedIterator[RowReader]](2)
+    val mins = new mutable.ArrayBuffer[scala.collection.BufferedIterator[RowReader]](2)
     val nanResult = new NaNRowReader(0)
     private val mergedResult = new TransientRow()
     // Histogram schemas with max/min columns carry [timestamp, h, max, min]; the merged row must keep all columns
     private val mergedHistResult = if (hasHistMaxMin) new TransientHistMaxMinRow() else new TransientHistRow()
-    val tsIter: BufferedIterator[Long] = outputRange match {
+    val tsIter: scala.collection.BufferedIterator[Long] = outputRange match {
       case Some(RvRange(startMs, 0, endMs)) =>
         if (startMs == endMs)
-          List(startMs).toIterator.buffered
+          List(startMs).iterator.buffered
         else {
           // Should never happen
           throw new IllegalStateException("Expected to a non zero step size when start and end timestamps are not same")
@@ -244,7 +244,7 @@ final case class StitchRvsExec(queryContext: QueryContext,
       val isHistogram = valueSchema.exists(_.columns(1).colType == ColumnType.HistogramColumn)
       val hasHistMaxMin = valueSchema.exists(s => RowAggregator.isHistMaxMin(s.columns(1).colType, s))
       val groups = srvs.groupBy(_.key.labelValues)
-      groups.mapValues { toMerge =>
+      groups.view.mapValues { toMerge =>
         val rows = StitchRvsExec.merge(toMerge.map(_.rows()), outputRvRange,
           enableApproximatelyEqualCheck, toleranceNumDecimal, overlapMerge, isHistogram, hasHistMaxMin)
         val key = toMerge.head.key
@@ -268,7 +268,7 @@ final case class StitchRvsMapper(outputRvRange: Option[RvRange]) extends RangeVe
     qLogger.debug(s"StitchRvsMapper: Stitching results:")
     val stitched = source.toListL.map { rvs =>
       val groups = rvs.groupBy(_.key)
-      groups.mapValues { toMerge =>
+      groups.view.mapValues { toMerge =>
         val rows = StitchRvsExec.merge(toMerge.map(_.rows()), outputRvRange)
         val key = toMerge.head.key
         IteratorBackedRangeVector(key, rows, outputRvRange)

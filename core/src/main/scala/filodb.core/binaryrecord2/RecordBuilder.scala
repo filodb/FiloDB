@@ -347,7 +347,7 @@ object RecordBuilder {
     val implicitTargetSchema = nonMetricShardKeys.keySet ++ targetSchema
     val useTargetSchema = targetSchema.nonEmpty && implicitTargetSchema.diff(tags).isEmpty
     val shardingLabels = if (useTargetSchema) {
-      implicitTargetSchema.toStream.sorted.map(labelPairs(_))
+      implicitTargetSchema.toSeq.sorted.map(labelPairs(_))
     } else nonShardKeyLabelPair.values  // NOTE: avoiding a sort here to preserve legacy logic
     shardingLabels.foreach { v => {
         hash = RecordBuilder

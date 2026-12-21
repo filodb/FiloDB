@@ -28,7 +28,7 @@ object Iterators extends StrictLogging {
     def sortedGroupBy[B](func: T => B): Iterator[(B, Iterator[T])] = new Iterator[(B, Iterator[T])] {
       var iter = origIt
       def hasNext: Boolean = iter.hasNext
-      def next: (B, Iterator[T]) = {
+      def next(): (B, Iterator[T]) = {
         val first = iter.next()
         val firstValue = func(first)
         val (i1, i2) = iter.span(el => func(el) == firstValue)
@@ -83,7 +83,7 @@ object Iterators extends StrictLogging {
       !completed
     }
 
-    final def next: T = cached match {
+    final def next(): T = cached match {
       case OnNext(elem) => elem
       case x: Any       => throw new RuntimeException("should not call next() after error or completed")
     }
@@ -97,7 +97,7 @@ object Iterators extends StrictLogging {
     }
 
     override def close(): Unit = {
-      subscription.cancel
+      subscription.cancel()
     }
   }
 

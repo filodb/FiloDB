@@ -589,7 +589,7 @@ class RowHistogramReader(val acc: MemoryReader, histVect: Ptr.U8) extends Histog
   new Iterator[Histogram] with TypedIterator {
     var elem = startElement
     def hasNext: Boolean = elem < getNumHistograms(acc, histVect)
-    def next: Histogram = {
+    def next(): Histogram = {
       val h = apply(elem)
       elem += 1
       h

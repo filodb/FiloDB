@@ -63,7 +63,7 @@ class TimeSeriesMemStoreForMetadataSpec extends AnyFunSpec with Matchers with Sc
       ColumnFilter("job", Filter.Equals("myCoolService".utf8)),
         ColumnFilter("id", Filter.Equals("0".utf8)))
     val metadata = memStore.partKeysWithFilters(timeseriesDataset.ref, 0, filters, false, now, now - 5000, 10,
-      QuerySession.makeForTestingOnly)
+      QuerySession.makeForTestingOnly())
     val tsPartData = metadata.next()
     tsPartData shouldEqual jobQueryResult2
   }
@@ -88,7 +88,7 @@ class TimeSeriesMemStoreForMetadataSpec extends AnyFunSpec with Matchers with Sc
       ColumnFilter("job", Filter.Equals("myCoolService".utf8)),
       ColumnFilter("id", Filter.Equals("0".utf8)))
     val metadata = memStore.partKeysWithFilters(timeseriesDataset.ref, 0, filters, true, endTime, endTime - 5000, 10,
-      QuerySession.makeForTestingOnly)
+      QuerySession.makeForTestingOnly())
     val tsPartData = metadata.next()
     val jobQueryResult = jobQueryResult2 ++
       Map(("_firstSampleTime_".utf8, startTime.toString.utf8), ("_lastSampleTime_".utf8, endTime.toString.utf8))
@@ -101,7 +101,7 @@ class TimeSeriesMemStoreForMetadataSpec extends AnyFunSpec with Matchers with Sc
       ColumnFilter("job", Filter.Equals("myCoolService".utf8)))
 
     val metadata = memStore.labelValuesWithFilters(timeseriesDataset.ref, 0,
-      filters, Seq("instance"), now, now - 5000, QuerySession.makeForTestingOnly, 10)
+      filters, Seq("instance"), now, now - 5000, QuerySession.makeForTestingOnly(), 10)
 
     metadata.hasNext shouldEqual true
     metadata.next() shouldEqual Map("instance".utf8 -> "someHost:8787".utf8)
@@ -113,7 +113,7 @@ class TimeSeriesMemStoreForMetadataSpec extends AnyFunSpec with Matchers with Sc
       ColumnFilter("job", Filter.Equals("myCoolService".utf8)))
 
     val metadata = memStore.labelValuesWithFilters(timeseriesDataset.ref, 0,
-      filters, labelNames = Seq("instance", "_type_"), now, now - 5000, QuerySession.makeForTestingOnly, 10)
+      filters, labelNames = Seq("instance", "_type_"), now, now - 5000, QuerySession.makeForTestingOnly(), 10)
 
     metadata.hasNext shouldEqual true
     metadata.next() shouldEqual Map("instance".utf8 -> "someHost:8787".utf8, "_type_".utf8 -> "schemaID:35859".utf8)
@@ -168,7 +168,7 @@ class TimeSeriesMemStoreForMetadataSpec extends AnyFunSpec with Matchers with Sc
     val filters = Seq(ColumnFilter("__name__", Filter.Equals("http_req_total".utf8)),
       ColumnFilter("job", Filter.Equals("myCoolService".utf8)),
       ColumnFilter("id", Filter.Equals("5".utf8)))
-    val session = QuerySession.makeForTestingOnly
+    val session = QuerySession.makeForTestingOnly()
     val metadata = memStore.partKeysWithFilters(timeseriesDataset.ref, 0, filters, false,
       now, now - numRawSamples * reportingInterval, 1, session)
     metadata.toSeq.size shouldEqual 1
@@ -182,7 +182,7 @@ class TimeSeriesMemStoreForMetadataSpec extends AnyFunSpec with Matchers with Sc
     val filters = Seq(ColumnFilter("__name__", Filter.Equals("http_req_total".utf8)),
       ColumnFilter("job", Filter.Equals("myCoolService".utf8)),
       ColumnFilter("id", Filter.Equals("5".utf8)))
-    val session = QuerySession.makeForTestingOnly
+    val session = QuerySession.makeForTestingOnly()
     val metadata = memStore.partKeysWithFilters(timeseriesDataset.ref, 0, filters, false,
       now, now - numRawSamples * reportingInterval, 2, session)
     metadata.toSeq.size shouldEqual 1

@@ -41,7 +41,7 @@ abstract class StandaloneMultiJvmSpec(config: MultiNodeConfig) extends MultiNode
 
   import akka.testkit._
 
-  override implicit val patienceConfig = PatienceConfig(timeout = Span(30, Seconds), interval = Span(250, Millis))
+  override implicit val patienceConfig: PatienceConfig = PatienceConfig(timeout = Span(30, Seconds), interval = Span(250, Millis))
 
   lazy val watcher = TestProbe()
 
@@ -204,7 +204,7 @@ abstract class StandaloneMultiJvmSpec(config: MultiNodeConfig) extends MultiNode
     implicit val sttpBackend = AkkaHttpBackend()
     val url = uri"http://localhost:8080/promql/prometheus/api/v1/query?query=$query&time=${queryTimestamp/1000}"
     info(s"Querying: $url")
-    val result1 = sttp.get(url).response(asJson[SuccessResponse]).send().futureValue.unsafeBody.right.get.data.result
+    val result1 = sttp.get(url).response(asJson[SuccessResponse]).send().futureValue.unsafeBody.toOption.get.data.result
     val result = result1.flatMap(_.values.get.collect { case d: Sampl => (d.timestamp, d.value) })
     info(s"result values were $result")
     result.length should be > 0

@@ -10,7 +10,6 @@ ThisBuild / organizationName := "FiloDB"
 ThisBuild / scalaVersion := "2.13.14"
 ThisBuild / publishMavenStyle := true
 ThisBuild / Test / publishArtifact := false
-ThisBuild / IntegrationTest / publishArtifact := false
 ThisBuild / licenses += ("Apache-2.0", url("http://choosealicense.com/licenses/apache/"))
 ThisBuild / pomIncludeRepository := { x => false }
 

@@ -330,7 +330,7 @@ object RangeVectorAggregator extends StrictLogging {
     // NOTE: ChunkedWindowIterator automatically releases locks after last window.  So it should all just work.  :)
     val aggObs = if (skipMapPhase) {
       source.foldLeft(accs) { case (_, rv) =>
-        val rowIter = rv.rows
+        val rowIter = rv.rows()
         if (period.isEmpty) period = rv.outputRange
         try {
           if (rowIter.hasNext) {
@@ -347,7 +347,7 @@ object RangeVectorAggregator extends StrictLogging {
     } else {
       val mapIntos = Array.fill(outputLen)(rowAgg.newRowToMapInto)
       source.foldLeft(accs) { case (_, rv) =>
-        val rowIter = rv.rows
+        val rowIter = rv.rows()
         if (period.isEmpty) period = rv.outputRange
         try {
           if (rowIter.hasNext) {
@@ -369,7 +369,7 @@ object RangeVectorAggregator extends StrictLogging {
       if (count > 0) {
         import NoCloseCursor._ // The base range vectors are already closed, so no close propagation needed
         Observable.now(IteratorBackedRangeVector(CustomRangeVectorKey.empty,
-          NoCloseCursor(accs.toIterator.map(_.toRowReader)), period))
+          NoCloseCursor(accs.iterator.map(_.toRowReader)), period))
       } else {
         Observable.empty
       }

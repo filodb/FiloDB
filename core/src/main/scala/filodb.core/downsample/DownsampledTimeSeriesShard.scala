@@ -226,7 +226,7 @@ class DownsampledTimeSeriesShard(rawDatasetRef: DatasetRef,
         logger.info(s"Bootstrapped index for dataset=$indexDataset shard=$shardNum with $count records")
         indexUpdatedHour.set(endHour)
         partKeyIndex.notifyLifecycleListener(IndexState.Synced, endHour * 3600 * 1000L)
-        stats.shardTotalRecoveryTime.update(System.currentTimeMillis() - creationTime)
+        stats.shardTotalRecoveryTime.update((System.currentTimeMillis() - creationTime).toDouble)
         cardManager.triggerCardinalityCount(indexRefreshCount)
         startHousekeepingTask()
         startStatsUpdateTask()
@@ -324,8 +324,8 @@ class DownsampledTimeSeriesShard(rawDatasetRef: DatasetRef,
   }
 
   private def updateGauges(): Unit = {
-    stats.indexEntries.update(partKeyIndex.indexNumEntries)
-    stats.indexRamBytes.update(partKeyIndex.indexRamBytes)
+    stats.indexEntries.update(partKeyIndex.indexNumEntries.toDouble)
+    stats.indexRamBytes.update(partKeyIndex.indexRamBytes.toDouble)
   }
 
   def refreshPartKeyIndexBlocking(): Unit = {}
@@ -595,12 +595,12 @@ class DownsampledTimeSeriesShard(rawDatasetRef: DatasetRef,
           " apply more filters or reduce the query time-range.")
       }
       querySession.queryStats.getTimeSeriesScannedCounter(statsGroup).addAndGet(matched)
-      rows.toIterator
+      rows.iterator
     }
 
     override def hasNext: Boolean = rows.hasNext
 
-    override def next(): Map[ZeroCopyUTF8String, ZeroCopyUTF8String] = rows.next
+    override def next(): Map[ZeroCopyUTF8String, ZeroCopyUTF8String] = rows.next()
   }
 
   case class SingleLabelValuesResultIterator(filters: Seq[ColumnFilter], startTime: Long, endTime: Long, label: String,
@@ -646,12 +646,12 @@ class DownsampledTimeSeriesShard(rawDatasetRef: DatasetRef,
           " apply more filters or reduce the query time-range.")
       }
       querySession.queryStats.getTimeSeriesScannedCounter(statsGroup).addAndGet(matched)
-      rows.toIterator
+      rows.iterator
     }
 
     def hasNext: Boolean = rows.hasNext
 
-    def next(): ZeroCopyUTF8String = rows.next
+    def next(): ZeroCopyUTF8String = rows.next()
   }
 
   /**

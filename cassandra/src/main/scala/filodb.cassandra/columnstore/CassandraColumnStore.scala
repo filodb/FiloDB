@@ -57,7 +57,7 @@ class CassandraColumnStore(val config: Config, val readEc: Scheduler,
                            val downsampledData: Boolean = false)
                           (implicit val sched: Scheduler)
 extends ColumnStore with CassandraChunkSource with StrictLogging {
-  import collection.JavaConverters._
+  import scala.jdk.CollectionConverters._
 
   import filodb.core.store._
 

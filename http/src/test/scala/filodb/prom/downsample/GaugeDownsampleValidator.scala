@@ -73,8 +73,8 @@ object GaugeDownsampleValidator extends App with StrictLogging {
 
   val urlPrefixRaw = s"$filodbHttpEndpoint/promql/prometheus/api"
 
-  implicit val as = ActorSystem()
-  implicit val materializer = ActorMaterializer()
+  implicit val as: akka.actor.ActorSystem = ActorSystem()
+  implicit val materializer: akka.stream.ActorMaterializer = ActorMaterializer()
 
   // TODO configure dataset name etc.
   val downsampleLevels = Seq (

@@ -523,6 +523,9 @@ object RangeFunction {
     case Some(Timestamp)                       => throw new NotImplementedError(notImplemented("Timestamp"))
     case Some(AbsentOverTime)                  => throw new NotImplementedError(notImplemented("AbsentOverTime"))
     case Some(PresentOverTime)                 => throw new NotImplementedError(notImplemented("PresentOverTime"))
+    case Some(TsOfLastOverTime)                => throw new NotImplementedError(notImplemented("TsOfLastOverTime"))
+    case Some(TsOfMaxOverTime)                 => throw new NotImplementedError(notImplemented("TsOfMaxOverTime"))
+    case Some(TsOfMinOverTime)                 => throw new NotImplementedError(notImplemented("TsOfMinOverTime"))
   }
 
   /**
@@ -567,6 +570,9 @@ object RangeFunction {
     case Some(LastOverTimeIsMadOutlier)         => () => new LastOverTimeIsMadOutlierFunction(funcParams)
     case Some(PredictLinear)                    => () => new PredictLinearFunction(funcParams)
     case Some(Timestamp)                        => () => new TimestampIteratingFunction()
+    case Some(f @ (AbsentOverTime | AvgWithSumAndCountOverTime | HoltWinters | LastOverTime | LastSampleHistMaxMin |
+                   PresentOverTime | RateAndMinMaxOverTime | SumAndMaxOverTime | ZScore)) =>
+      throw new NotImplementedError(notImplemented(f.toString))
   }
 }
 

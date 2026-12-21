@@ -60,20 +60,20 @@ class DeltaTemporalityQuerySpec extends AnyFunSpec with Matchers with ScalaFutur
   // Every sample adds 5 to the counter. The cumulative counter reports running totals, the delta counter
   // reports the per-interval increment.
   private def cumulCounterData = (0 until numSamples).map { n =>
-    Seq(startMs + n * stepMs, 5.0 * (n + 1), "cumul_counter", seriesTags)
+    Seq[Any](startMs + n * stepMs, 5.0 * (n + 1), "cumul_counter", seriesTags)
   }
   private def deltaCounterData = (0 until numSamples).map { n =>
-    Seq(startMs + n * stepMs, 5.0, "delta_counter", seriesTags)
+    Seq[Any](startMs + n * stepMs, 5.0, "delta_counter", seriesTags)
   }
 
   // Every sample adds 1, 2, 3 observations to the 10, 34, +Inf buckets
   private def cumulHistData = (0 until numSamples).map { n =>
     val i = n + 1
-    Seq(startMs + n * stepMs, 50.0 * i, 3.0 * i,
+    Seq[Any](startMs + n * stepMs, 50.0 * i, 3.0 * i,
         bv.LongHistogram(buckets, Array(1L * i, 2L * i, 3L * i)), "cumul_latency", seriesTags)
   }
   private def deltaHistData = (0 until numSamples).map { n =>
-    Seq(startMs + n * stepMs, 50.0, 3.0, bv.LongHistogram(buckets, Array(1L, 2L, 3L)), "delta_latency", seriesTags)
+    Seq[Any](startMs + n * stepMs, 50.0, 3.0, bv.LongHistogram(buckets, Array(1L, 2L, 3L)), "delta_latency", seriesTags)
   }
 
   private def records(schema: Schema, rows: Seq[Seq[Any]]): SomeData = {

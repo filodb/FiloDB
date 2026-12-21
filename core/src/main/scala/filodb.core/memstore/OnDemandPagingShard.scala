@@ -326,7 +326,7 @@ TimeSeriesShard(ref, schemas, storeConfig, numShards, quotaSource, shardNum, buf
           callback(p.partID, p.partKeyBytes)
           Some(p)
       }
-    }.toVector.flatten
+    }.toVector().flatten
   }
 
   private def computeBoundingMethod(methods: Seq[ChunkScanMethod]): ChunkScanMethod = if (methods.isEmpty) {

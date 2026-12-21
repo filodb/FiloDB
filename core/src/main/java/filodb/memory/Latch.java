@@ -104,6 +104,7 @@ public class Latch implements Lock {
     /**
      * @param initialState UNLATCHED, EXCLUSIVE, or SHARED
      */
+    @SuppressWarnings("this-escape")
     public Latch(int initialState) {
         // Assume that this latch instance is published to other threads safely, and so a
         // volatile store isn't required.

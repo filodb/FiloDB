@@ -49,7 +49,7 @@ class FlightBackpressureIntegrationSpec extends AnyFunSpec with Matchers with Be
   private val rawData = (1 to 4).flatMap { i =>
     timeSeriesData(Map("host".utf8 -> s"host$i".utf8, "region".utf8 -> "region1".utf8)).take(1000)
   }
-  memStore.ingest(dataset.ref, 0, records(dataset, rawData.toStream))
+  memStore.ingest(dataset.ref, 0, records(dataset, rawData.to(LazyList)))
   memStore.refreshIndexForTesting(dataset.ref)
 
   private val server = FiloDBSinglePartitionFlightProducer.start(memStore, config)

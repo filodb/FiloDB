@@ -48,7 +48,7 @@ class BinaryJoinExecSpec extends AnyFunSpec with Matchers with ScalaFutures {
                                    source: ChunkSource)(implicit sched: Scheduler): Observable[StreamQueryResponse] = ???
   }
 
-  private def data(i: Int) = Stream.from(0).map(n => new TransientRow(n.toLong, i.toDouble)).take(20)
+  private def data(i: Int) = LazyList.from(0).map(n => new TransientRow(n.toLong, i.toDouble)).take(20)
 
   val samplesLhs: Array[RangeVector] = Array.tabulate(200) { i =>
     new RangeVector {
@@ -107,8 +107,8 @@ class BinaryJoinExecSpec extends AnyFunSpec with Matchers with ScalaFutures {
     val samplesRhs2 = scala.util.Random.shuffle(samplesRhs.toList) // they may come out of order
 
     val execPlan = BinaryJoinExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),       // cannot be empty as some compose's rely on the schema
-      new Array[ExecPlan](1), // empty since we test compose, not execute or doExecute
+      Array(dummyPlan).toIndexedSeq,       // cannot be empty as some compose's rely on the schema
+      new Array[ExecPlan](1).toIndexedSeq, // empty since we test compose, not execute or doExecute
       BinaryOperator.ADD,
       Cardinality.OneToOne,
       None, Nil, Nil, "__name__", Some(RvRange(startMs = 0, endMs =  19, stepMs = 1)))
@@ -139,8 +139,8 @@ class BinaryJoinExecSpec extends AnyFunSpec with Matchers with ScalaFutures {
     val samplesRhs2 = scala.util.Random.shuffle(samplesRhs.take(100).toList) // they may come out of order
 
     val execPlan = BinaryJoinExec(QueryContext(), dummyDispatcher,
-      new Array[ExecPlan](1), // empty since we test compose, not execute or doExecute
-      new Array[ExecPlan](1), // empty since we test compose, not execute or doExecute
+      new Array[ExecPlan](1).toIndexedSeq, // empty since we test compose, not execute or doExecute
+      new Array[ExecPlan](1).toIndexedSeq, // empty since we test compose, not execute or doExecute
       BinaryOperator.ADD,
       Cardinality.OneToOne,
       None, Nil, Nil, "__name__", Some(RvRange(startMs = 0, endMs = 99, stepMs = 1)))
@@ -199,8 +199,8 @@ class BinaryJoinExecSpec extends AnyFunSpec with Matchers with ScalaFutures {
     }
 
     val execPlan = BinaryJoinExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),       // cannot be empty as some compose's rely on the schema
-      Array(dummyPlan), // empty since we test compose, not execute or doExecute
+      Array(dummyPlan).toIndexedSeq,       // cannot be empty as some compose's rely on the schema
+      Array(dummyPlan).toIndexedSeq, // empty since we test compose, not execute or doExecute
       BinaryOperator.ADD,
       Cardinality.OneToOne,
       Some(Seq("_step_", "_pi_")), Nil, Nil, "__name__", None)
@@ -275,8 +275,8 @@ class BinaryJoinExecSpec extends AnyFunSpec with Matchers with ScalaFutures {
     }
 
     val execPlan = BinaryJoinExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),       // cannot be empty as some compose's rely on the schema
-      Array(dummyPlan), // empty since we test compose, not execute or doExecute
+      Array(dummyPlan).toIndexedSeq,       // cannot be empty as some compose's rely on the schema
+      Array(dummyPlan).toIndexedSeq, // empty since we test compose, not execute or doExecute
       BinaryOperator.ADD,
       Cardinality.OneToMany,
       None, ignoring = Seq("tag1"), include = Seq("tag2"), "__name__", None)
@@ -310,8 +310,8 @@ class BinaryJoinExecSpec extends AnyFunSpec with Matchers with ScalaFutures {
 
     val samplesRhs2 = scala.util.Random.shuffle(duplicate +: samplesRhs.toList) // they may come out of order
     val execPlan = BinaryJoinExec(QueryContext(), dummyDispatcher,
-      new Array[ExecPlan](1), // empty since we test compose, not execute or doExecute
-      new Array[ExecPlan](1), // empty since we test compose, not execute or doExecute
+      new Array[ExecPlan](1).toIndexedSeq, // empty since we test compose, not execute or doExecute
+      new Array[ExecPlan](1).toIndexedSeq, // empty since we test compose, not execute or doExecute
       BinaryOperator.ADD,
       Cardinality.OneToOne,
       None, Seq("tag1"), Nil, "__name__", None)
@@ -345,8 +345,8 @@ class BinaryJoinExecSpec extends AnyFunSpec with Matchers with ScalaFutures {
     val samplesLhs2 = scala.util.Random.shuffle(duplicate +: samplesLhs.toList) // they may come out of order
 
     val execPlan = BinaryJoinExec(QueryContext(), dummyDispatcher,
-      new Array[ExecPlan](1), // empty since we test compose, not execute or doExecute
-      new Array[ExecPlan](1), // empty since we test compose, not execute or doExecute
+      new Array[ExecPlan](1).toIndexedSeq, // empty since we test compose, not execute or doExecute
+      new Array[ExecPlan](1).toIndexedSeq, // empty since we test compose, not execute or doExecute
       BinaryOperator.ADD,
       Cardinality.OneToOne,
       None, Seq("tag1"), Nil, "__name__", None)
@@ -368,8 +368,8 @@ class BinaryJoinExecSpec extends AnyFunSpec with Matchers with ScalaFutures {
   it("should join one-to-one with ignoring") {
 
     val execPlan = BinaryJoinExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan), // cannot be empty as some compose's rely on the schema
-      new Array[ExecPlan](1), // empty since we test compose, not execute or doExecute
+      Array(dummyPlan).toIndexedSeq, // cannot be empty as some compose's rely on the schema
+      new Array[ExecPlan](1).toIndexedSeq, // empty since we test compose, not execute or doExecute
       BinaryOperator.ADD,
       Cardinality.OneToOne,
       None, Seq("tag2"), Nil, "__name__", None)
@@ -399,8 +399,8 @@ class BinaryJoinExecSpec extends AnyFunSpec with Matchers with ScalaFutures {
   it("should join one-to-one with on") {
 
     val execPlan = BinaryJoinExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan), // cannot be empty as some compose's rely on the schema
-      new Array[ExecPlan](1), // empty since we test compose, not execute or doExecute
+      Array(dummyPlan).toIndexedSeq, // cannot be empty as some compose's rely on the schema
+      new Array[ExecPlan](1).toIndexedSeq, // empty since we test compose, not execute or doExecute
       BinaryOperator.ADD,
       Cardinality.OneToOne,
       Some(Seq("tag1", "job")), Nil, Nil, "__name__", None)
@@ -428,8 +428,8 @@ class BinaryJoinExecSpec extends AnyFunSpec with Matchers with ScalaFutures {
   it("should join one-to-one when metric name is not _name_") {
 
     val execPlan = BinaryJoinExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan),       // cannot be empty as some compose's rely on the schema
-      new Array[ExecPlan](1), // empty since we test compose, not execute or doExecute
+      Array(dummyPlan).toIndexedSeq,       // cannot be empty as some compose's rely on the schema
+      new Array[ExecPlan](1).toIndexedSeq, // empty since we test compose, not execute or doExecute
       BinaryOperator.ADD,
       Cardinality.OneToOne,
       None, Nil, Nil, "metric", None)
@@ -507,8 +507,8 @@ class BinaryJoinExecSpec extends AnyFunSpec with Matchers with ScalaFutures {
     }
 
     val execPlan = BinaryJoinExec(QueryContext(), dummyDispatcher,
-      Array(dummyPlan), // cannot be empty as some compose's rely on the schema
-      new Array[ExecPlan](1), // empty since we test compose, not execute or doExecute
+      Array(dummyPlan).toIndexedSeq, // cannot be empty as some compose's rely on the schema
+      new Array[ExecPlan](1).toIndexedSeq, // empty since we test compose, not execute or doExecute
       BinaryOperator.GTR,
       Cardinality.OneToOne,
       None, Seq("tag2"), Nil, "metric", None)
@@ -537,8 +537,8 @@ class BinaryJoinExecSpec extends AnyFunSpec with Matchers with ScalaFutures {
     val queryContext =
       QueryContext(plannerParams = PlannerParams(enforcedLimits = PerQueryLimits(joinQueryCardinality = 1)))
     val execPlan = BinaryJoinExec(queryContext, dummyDispatcher,
-      Array(dummyPlan), // cannot be empty as some compose's rely on the schema
-      new Array[ExecPlan](1), // empty since we test compose, not execute or doExecute
+      Array(dummyPlan).toIndexedSeq, // cannot be empty as some compose's rely on the schema
+      new Array[ExecPlan](1).toIndexedSeq, // empty since we test compose, not execute or doExecute
       BinaryOperator.ADD,
       Cardinality.OneToOne,
       None, Seq("tag2"), Nil, "__name__", None)
@@ -565,8 +565,8 @@ class BinaryJoinExecSpec extends AnyFunSpec with Matchers with ScalaFutures {
     val queryContext =
       QueryContext(plannerParams = PlannerParams(enforcedLimits = PerQueryLimits(joinQueryCardinality = 1)))
     val execPlan = BinaryJoinExec(queryContext, dummyDispatcher,
-      Array(dummyPlan), // cannot be empty as some compose's rely on the schema
-      new Array[ExecPlan](1), // empty since we test compose, not execute or doExecute
+      Array(dummyPlan).toIndexedSeq, // cannot be empty as some compose's rely on the schema
+      new Array[ExecPlan](1).toIndexedSeq, // empty since we test compose, not execute or doExecute
       BinaryOperator.ADD,
       Cardinality.OneToOne,
       Some(Seq("tag1", "job")), Nil, Nil, "__name__", None)
@@ -694,8 +694,8 @@ class BinaryJoinExecSpec extends AnyFunSpec with Matchers with ScalaFutures {
     // scalastyle:on
 
     val execPlan = BinaryJoinExec(QueryContext(), dummyDispatcher,
-      new Array[ExecPlan](1), // empty since we test compose, not execute or doExecute
-      new Array[ExecPlan](1), // empty since we test compose, not execute or doExecute
+      new Array[ExecPlan](1).toIndexedSeq, // empty since we test compose, not execute or doExecute
+      new Array[ExecPlan](1).toIndexedSeq, // empty since we test compose, not execute or doExecute
       BinaryOperator.ADD,
       Cardinality.OneToMany,
       Some(Seq("exported_namespace", "exported_pod")),
