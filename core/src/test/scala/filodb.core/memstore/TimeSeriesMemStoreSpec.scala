@@ -36,7 +36,7 @@ class TimeSeriesMemStoreSpec extends AnyFunSpec with Matchers with BeforeAndAfte
                             .withFallback(ConfigFactory.load("application_test.conf")).resolve()
                             .getConfig("filodb")
   val memStore = new TimeSeriesMemStore(config, new NullColumnStore, new NullColumnStore, new InMemoryMetaStore())
-  implicit override val patienceConfig = PatienceConfig(timeout = Span(5, Seconds), interval = Span(50, Millis))
+  implicit override val patienceConfig: PatienceConfig = PatienceConfig(timeout = Span(5, Seconds), interval = Span(50, Millis))
 
   after {
     memStore.reset()
@@ -464,7 +464,7 @@ class TimeSeriesMemStoreSpec extends AnyFunSpec with Matchers with BeforeAndAfte
 
     val range = TimeRangeChunkScan(105000L, 2000000L)
     val res = memStore.lookupPartitions(dataset2.ref, FilteredPartitionScan(split, Seq(filter)), range,
-      QuerySession.makeForTestingOnly)
+      QuerySession.makeForTestingOnly())
     res.firstSchemaId shouldEqual Some(schema2.schemaHash)
     res.partsInMemory.length shouldEqual 2   // two partitions should match
     res.shard shouldEqual 0
@@ -645,7 +645,7 @@ class TimeSeriesMemStoreSpec extends AnyFunSpec with Matchers with BeforeAndAfte
     val value = memStore.scanPartitions(dataset1.ref, Seq(0, 1), FilteredPartitionScan(split, filters),
       querySession = session)
       .toListL.runToFuture.futureValue
-    session.queryStats.unsafeSize shouldEqual 1
+    session.queryStats.unsafeSize() shouldEqual 1
     session.queryStats.keys().head.size shouldEqual 5
     session.queryStats.keys().head(2) shouldEqual "test_ws"
     session.queryStats.keys().head(3) shouldEqual "App-0|App-1"

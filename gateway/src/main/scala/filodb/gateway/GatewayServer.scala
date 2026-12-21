@@ -163,7 +163,7 @@ object GatewayServer extends StrictLogging {
 
     case class GeneratorConfig(metricType: Boolean,
                                name: String,
-                               generator: () => Stream[InputRecord])
+                               generator: () => LazyList[InputRecord])
 
     val genHist = userOpts.genHistData.getOrElse(false)
     val genGaugeData = userOpts.genGaugeData.getOrElse(false)

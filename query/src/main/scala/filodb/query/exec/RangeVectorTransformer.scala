@@ -399,7 +399,7 @@ final case class VectorFunctionMapper() extends RangeVectorTransformer {
     source.map { rv =>
       new RangeVector {
         override def key: RangeVectorKey = rv.key
-        override def rows(): RangeVectorCursor = rv.rows
+        override def rows(): RangeVectorCursor = rv.rows()
         override def outputRange: Option[RvRange] = rv.outputRange
       }
     }

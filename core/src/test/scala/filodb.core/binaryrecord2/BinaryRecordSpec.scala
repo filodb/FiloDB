@@ -509,7 +509,7 @@ class BinaryRecordSpec extends AnyFunSpec with Matchers with BeforeAndAfter with
 
   // This method allows us to build a "partKey" schema BinaryRecord without using the RecordComparator method,
   // just to let us test partitionMatch() independently of buildPartKeyFromIngest()
-  private def dataset2AddPartKeys(builder: RecordBuilder, data: Stream[Seq[Any]]) = {
+  private def dataset2AddPartKeys(builder: RecordBuilder, data: LazyList[Seq[Any]]) = {
     data.foreach { values =>
       builder.startNewRecord(dataset3.schema.partKeySchema, dataset3.schema.schemaHash)
       builder.addString(values(5).asInstanceOf[String])  // series (partition key)
@@ -632,7 +632,7 @@ class BinaryRecordSpec extends AnyFunSpec with Matchers with BeforeAndAfter with
     val labels = Map("job" -> "prometheus",
                      "dc" -> "AWS-USE", "instance" -> "0123892E342342A90",
                      "__name__" -> "host_cpu_load")
-    import collection.JavaConverters._
+    import scala.jdk.CollectionConverters._
 
     it("should sortAndComputeHashes") {
       val builder = new RecordBuilder(MemFactory.onHeapFactory)

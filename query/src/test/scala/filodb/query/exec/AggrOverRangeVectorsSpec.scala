@@ -37,7 +37,7 @@ class AggrOverRangeVectorsSpec extends RawDataWindowingSpec with ScalaFutures {
 
     val samples: Array[RangeVector] = Array.fill(100)(new RangeVector {
       import NoCloseCursor._
-      val data = Stream.from(0).map { n=>
+      val data = LazyList.from(0).map { n=>
         new TransientRow(n.toLong, rand.nextDouble())
       }.take(20)
       override def key: RangeVectorKey = ignoreKey
@@ -734,13 +734,13 @@ class AggrOverRangeVectorsSpec extends RawDataWindowingSpec with ScalaFutures {
     val resultIgnoreKey2 = result.find(_.key == ignoreKey2).get
     val resultIgnoreKey = result.find(_.key == ignoreKey).get
     resultIgnoreKey2.rows().map(_.getLong(0)).
-      sameElements(Seq(1000L, 2000L, 3000L, 4000L, 5000L, 6000L).toIterator) shouldEqual true
+      sameElements(Seq(1000L, 2000L, 3000L, 4000L, 5000L, 6000L).iterator) shouldEqual true
     resultIgnoreKey.rows().map(_.getLong(0)).
-      sameElements(Seq(1000L, 2000L, 3000L, 4000L, 5000L, 6000L).toIterator) shouldEqual true
-    compareIter(resultIgnoreKey2.rows().map(_.getDouble(1)).toIterator,
-      Seq(Double.NaN, Double.NaN, Double.NaN, 5.7, 4.4, Double.NaN).toIterator)
-    compareIter(resultIgnoreKey.rows().map(_.getDouble(1)).toIterator,
-      Seq(Double.NaN, 5.1, Double.NaN, Double.NaN, Double.NaN, Double.NaN).toIterator)
+      sameElements(Seq(1000L, 2000L, 3000L, 4000L, 5000L, 6000L).iterator) shouldEqual true
+    compareIter(resultIgnoreKey2.rows().map(_.getDouble(1)).iterator,
+      Seq(Double.NaN, Double.NaN, Double.NaN, 5.7, 4.4, Double.NaN).iterator)
+    compareIter(resultIgnoreKey.rows().map(_.getDouble(1)).iterator,
+      Seq(Double.NaN, 5.1, Double.NaN, Double.NaN, Double.NaN, Double.NaN).iterator)
   }
 
     it("should sum and compute max of histogram & max RVs") {
@@ -837,7 +837,7 @@ class AggrOverRangeVectorsSpec extends RawDataWindowingSpec with ScalaFutures {
 
     val res = Seq.fill(8)(Double.NaN)
     // Since bucket size is different value should be NaN
-    sums.foreach( s => compareIter(s.values.toIterator, res.toIterator))
+    sums.foreach( s => compareIter(s.values.iterator, res.iterator))
     // Copy each histogram: result rows reuse their histogram storage, so it must not be held past next()
     result(0).rows().map(_.getHistogram(1).asInstanceOf[bv.MutableHistogram].copy()).toList shouldEqual sums
 

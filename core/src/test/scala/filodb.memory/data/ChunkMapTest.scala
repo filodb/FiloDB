@@ -26,7 +26,7 @@ class ChunkMapTest extends NativeVectorTest with ScalaFutures {
   def makeElems(ids: Seq[Long]): Array[NativePointer] = ids.toArray.map(makeElementWithID)
 
   def checkElems(ids: Seq[Long], elems: Buffer[Long]): Unit = {
-    elems.map(UnsafeUtils.getLong).toVector shouldEqual ids
+    elems.map(UnsafeUtils.getLong).toVector() shouldEqual ids
   }
 
   it("should be empty when first starting") {
@@ -35,8 +35,8 @@ class ChunkMapTest extends NativeVectorTest with ScalaFutures {
     }
     map.chunkmapSize() shouldEqual 0
     map.chunkmapContains(5L) shouldEqual false
-    intercept[IndexOutOfBoundsException] { map.chunkmapDoGetFirst }
-    intercept[IndexOutOfBoundsException] { map.chunkmapDoGetLast }
+    intercept[IndexOutOfBoundsException] { map.chunkmapDoGetFirst() }
+    intercept[IndexOutOfBoundsException] { map.chunkmapDoGetLast() }
     map.chunkmapDoGet(5L) shouldEqual 0
     map.chunkmapIterate().toBuffer shouldEqual Buffer.empty[Long]
 
@@ -54,8 +54,8 @@ class ChunkMapTest extends NativeVectorTest with ScalaFutures {
     map.chunkmapSize() shouldEqual 1
     map.chunkmapContains(5L) shouldEqual true
     map.chunkmapDoGet(5L) shouldEqual elems(5)
-    map.chunkmapDoGetLast shouldEqual elems(5)
-    map.chunkmapDoGetFirst shouldEqual elems(5)
+    map.chunkmapDoGetLast() shouldEqual elems(5)
+    map.chunkmapDoGetFirst() shouldEqual elems(5)
     checkElems(Seq(5L), map.chunkmapIterate().toBuffer)
     checkElems(Seq(5L), map.chunkmapDoGetLastIterator().toBuffer)
 
@@ -63,8 +63,8 @@ class ChunkMapTest extends NativeVectorTest with ScalaFutures {
     map.chunkmapDoPut(elems(8))
     map.chunkmapSize() shouldEqual 2
     map.chunkmapContains(8L) shouldEqual true
-    map.chunkmapDoGetLast shouldEqual elems(8)
-    map.chunkmapDoGetFirst shouldEqual elems(5)
+    map.chunkmapDoGetLast() shouldEqual elems(8)
+    map.chunkmapDoGetFirst() shouldEqual elems(5)
     checkElems(Seq(5L, 8L), map.chunkmapIterate().toBuffer)
     checkElems(Seq(8L), map.chunkmapDoGetLastIterator().toBuffer)
 
@@ -72,8 +72,8 @@ class ChunkMapTest extends NativeVectorTest with ScalaFutures {
     map.chunkmapDoPut(elems(6))
     map.chunkmapSize() shouldEqual 3
     map.chunkmapContains(6L) shouldEqual true
-    map.chunkmapDoGetLast shouldEqual elems(8)
-    map.chunkmapDoGetFirst shouldEqual elems(5)
+    map.chunkmapDoGetLast() shouldEqual elems(8)
+    map.chunkmapDoGetFirst() shouldEqual elems(5)
     checkElems(Seq(5L, 6L, 8L), map.chunkmapIterate().toBuffer)
     checkElems(Seq(8L), map.chunkmapDoGetLastIterator().toBuffer)
 
@@ -83,7 +83,7 @@ class ChunkMapTest extends NativeVectorTest with ScalaFutures {
       map.chunkmapContains(n.toLong) shouldEqual true
     }
     map.chunkmapSize() shouldEqual 7
-    map.chunkmapDoGetLast shouldEqual elems(9)
+    map.chunkmapDoGetLast() shouldEqual elems(9)
     checkElems(Seq(2L, 3L, 5L, 6L, 7L, 8L, 9L), map.chunkmapIterate().toBuffer)
     checkElems(Seq(9L), map.chunkmapDoGetLastIterator().toBuffer)
 
@@ -101,7 +101,7 @@ class ChunkMapTest extends NativeVectorTest with ScalaFutures {
       map.chunkmapContains(UnsafeUtils.getLong(elem)) shouldEqual true
     }
     map.chunkmapSize() shouldEqual 15
-    map.chunkmapDoGetLast shouldEqual elems2.last
+    map.chunkmapDoGetLast() shouldEqual elems2.last
 
     map.chunkmapDoPut(elems(4))
     map.chunkmapSize() shouldEqual 16
@@ -122,7 +122,7 @@ class ChunkMapTest extends NativeVectorTest with ScalaFutures {
       map.chunkmapContains(UnsafeUtils.getLong(elem)) shouldEqual true
     }
     map.chunkmapSize() shouldEqual 9
-    map.chunkmapDoGetLast shouldEqual elems.last
+    map.chunkmapDoGetLast() shouldEqual elems.last
     map.chunkmapDoGet(4L) shouldEqual elems(2)
 
     // replace in middle
@@ -138,7 +138,7 @@ class ChunkMapTest extends NativeVectorTest with ScalaFutures {
     map.chunkmapDoPut(newElem10)
     map.chunkmapSize() shouldEqual 9
     map.chunkmapDoGet(10L) shouldEqual newElem10
-    map.chunkmapDoGetLast shouldEqual newElem10
+    map.chunkmapDoGetLast() shouldEqual newElem10
     map.chunkmapDoGet(10L) should not equal (elems.last)
     checkElems((2 to 10).map(_.toLong), map.chunkmapIterate().toBuffer)
 
@@ -166,7 +166,7 @@ class ChunkMapTest extends NativeVectorTest with ScalaFutures {
     map.chunkmapDoPutIfAbsent(elems(3)) shouldEqual false
     map.chunkmapSize() shouldEqual 2
 
-    val elemIt = map.chunkmapIterate
+    val elemIt = map.chunkmapIterate()
     try {
       elemIt.hasNext shouldEqual true
       elemIt.next shouldEqual elems(0)
@@ -207,13 +207,13 @@ class ChunkMapTest extends NativeVectorTest with ScalaFutures {
       map.chunkmapContains(UnsafeUtils.getLong(elem)) shouldEqual true
     }
     map.chunkmapSize() shouldEqual 9
-    map.chunkmapDoGetLast shouldEqual elems.last
-    map.chunkmapDoGetFirst shouldEqual elems.head
+    map.chunkmapDoGetLast() shouldEqual elems.last
+    map.chunkmapDoGetFirst() shouldEqual elems.head
     map.chunkmapDoGet(4L) shouldEqual elems(2)
 
     // remove at tail.  No resizing should occur.
     map.chunkmapDoRemove(2L)
-    map.chunkmapDoGetFirst shouldEqual elems(1)
+    map.chunkmapDoGetFirst() shouldEqual elems(1)
     map.chunkmapSize() shouldEqual 8
     checkElems((3 to 10).map(_.toLong), map.chunkmapIterate().toBuffer)
 
@@ -438,8 +438,8 @@ class ChunkMapTest extends NativeVectorTest with ScalaFutures {
     map.chunkmapSize() shouldEqual 0
     map.chunkmapDoGet(2L) shouldEqual 0
     map.chunkmapContains(3L) shouldEqual false
-    intercept[IndexOutOfBoundsException] { map.chunkmapDoGetFirst }
-    intercept[IndexOutOfBoundsException] { map.chunkmapDoGetLast }
+    intercept[IndexOutOfBoundsException] { map.chunkmapDoGetFirst() }
+    intercept[IndexOutOfBoundsException] { map.chunkmapDoGetLast() }
     map.chunkmapIterate().toBuffer shouldEqual Buffer.empty[Long]
     map.chunkmapSliceToEnd(18L).toBuffer shouldEqual Buffer.empty[Long]
     map.chunkmapSize() shouldEqual 0
@@ -640,7 +640,7 @@ class ChunkMapTest extends NativeVectorTest with ScalaFutures {
     map.chunkmapAcquireShared()
 
     // Release all shared locks.
-    for (i <- 1 to 3) map.chunkmapReleaseShared
+    for (i <- 1 to 3) map.chunkmapReleaseShared()
 
     // Exclusive can be acquired again.
     map.chunkmapAcquireExclusive()

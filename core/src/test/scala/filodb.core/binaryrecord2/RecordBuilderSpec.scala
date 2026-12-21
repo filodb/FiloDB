@@ -965,7 +965,7 @@ class RecordBuilderSpec extends AnyFunSpec with Matchers with BeforeAndAfter wit
   // ==================== 16. RecordBuilder companion: sortAndComputeHashes ====================
 
   describe("RecordBuilder.sortAndComputeHashes") {
-    import collection.JavaConverters._
+    import scala.jdk.CollectionConverters._
 
     it("should sort pairs by key and produce one hash per pair") {
       val pairs  = new java.util.ArrayList(Seq("zoo" -> "v1", "apple" -> "v2", "mango" -> "v3").asJava)
@@ -998,7 +998,7 @@ class RecordBuilderSpec extends AnyFunSpec with Matchers with BeforeAndAfter wit
   // ==================== 17. RecordBuilder companion: combineHashExcluding ====================
 
   describe("RecordBuilder.combineHashExcluding") {
-    import collection.JavaConverters._
+    import scala.jdk.CollectionConverters._
 
     it("should include all pairs when excludeKeys is empty") {
       val pairs  = new java.util.ArrayList(Seq("a" -> "1", "b" -> "2").asJava)

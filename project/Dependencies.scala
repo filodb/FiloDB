@@ -170,9 +170,9 @@ object Dependencies {
   lazy val kafkaDeps = Seq(
     "io.monix"          %% "monix-kafka-1x" % monixKafkaVersion,
     "org.apache.kafka"  % "kafka-clients"   % "3.6.2"     % "compile,test" exclude("org.slf4j", "slf4j-log4j12"),
-    "com.typesafe.akka" %% "akka-testkit"   % akkaVersion % "test,it",
-    scalaTest  % "test,it",
-    logbackDep % "test,it")
+    "com.typesafe.akka" %% "akka-testkit"   % akkaVersion % Test,
+    scalaTest  % Test,
+    logbackDep % Test)
 
   lazy val promDeps = Seq(
     "com.google.protobuf"    % "protobuf-java"             % "2.5.0",

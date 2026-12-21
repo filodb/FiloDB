@@ -1067,7 +1067,7 @@ object LogicalPlan {
         case lp: RawChunkMeta          => lp.filters toSet
         case lp: SeriesKeysByFilters   => lp.filters toSet
         case lp: LabelCardinality      => lp.filters.toSet
-        case lp: TsCardinalities       => lp.filters.toSet
+        case lp: TsCardinalities       => lp.filters().toSet
         case _: ScalarTimeBasedPlan    => Set.empty[ColumnFilter] // Plan does not have labels
         case _: ScalarFixedDoublePlan  => Set.empty[ColumnFilter]
         case _: ScalarBinaryOperation  => Set.empty[ColumnFilter]
@@ -1097,7 +1097,7 @@ object LogicalPlan {
         case lp: RawChunkMeta => (lp.filters toSet, true)
         case lp: SeriesKeysByFilters => (lp.filters toSet, true)
         case lp: LabelCardinality => (lp.filters.toSet, true)
-        case lp: TsCardinalities => (lp.filters.toSet, true)
+        case lp: TsCardinalities => (lp.filters().toSet, true)
         case _: ScalarTimeBasedPlan => (Set.empty[ColumnFilter], false)
         case _: ScalarFixedDoublePlan => (Set.empty[ColumnFilter], false)
         case _: ScalarBinaryOperation => (Set.empty[ColumnFilter], false)

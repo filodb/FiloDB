@@ -24,7 +24,7 @@ sealed class TimeSeriesChunksTable(val dataset: DatasetRef,
                                    writeConsistencyLevel: ConsistencyLevel,
                                    readConsistencyLevel: ConsistencyLevel)
                                   (implicit sched: Scheduler) extends BaseDatasetTable {
-  import collection.JavaConverters._
+  import scala.jdk.CollectionConverters._
   import filodb.cassandra.Util._
   import filodb.core.Iterators._
 

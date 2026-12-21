@@ -57,7 +57,7 @@ class TimeSeriesPartitionSpec extends MemFactoryCleanupTest with ScalaFutures {
   import MachineMetricsData._
   import TimeSeriesPartitionSpec._
 
-  implicit override val patienceConfig = PatienceConfig(timeout = Span(2, Seconds), interval = Span(50, Millis))
+  implicit override val patienceConfig: PatienceConfig = PatienceConfig(timeout = Span(2, Seconds), interval = Span(50, Millis))
 
   import monix.execution.Scheduler.Implicits.global
 
@@ -221,7 +221,7 @@ class TimeSeriesPartitionSpec extends MemFactoryCleanupTest with ScalaFutures {
 
   it("should enforce write-buffer-switching/chunk-creation at flush boundary when the functionality is enabled") {
     val currentTIme = System.currentTimeMillis()
-    def timeAlignedSeriesReaders(): Stream[RowReader] =
+    def timeAlignedSeriesReaders(): LazyList[RowReader] =
       singleSeriesData(initTs = currentTIme - currentTIme%(1 minutes).toMillis).map(TupleRowReader)
     part = makePart(0, dataset1)
     // chunk creation on crossing flush boundary is not enforced, so will create 1 chunk

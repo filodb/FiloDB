@@ -26,7 +26,7 @@ class BasicFiloBenchmark {
   val memFactory = new NativeMemoryManager(10 * 1024 * 1024)
   val acc = nativePtrReader
 
-  val randomLongs = (0 until numValues).map(i => util.Random.nextInt.toLong)
+  val randomLongs = (0 until numValues).map(i => util.Random.nextInt().toLong)
 
   val ivbuilder = LongBinaryVector.appendingVectorNoNA(memFactory, numValues)
   randomLongs.foreach(ivbuilder.addData)

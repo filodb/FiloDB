@@ -35,7 +35,7 @@ object ProtoConverters extends StrictLogging {
       builder.setKey(rv.key.toProto)
       builder.setNumRowsSerialized(rv.numRowsSerialized)
       builder.addAllRecordContainers(rv.containersIterator.map(container => ByteString.copyFrom(
-        if (container.hasArray) container.array else container.trimmedArray)).toIterable.asJava)
+        if (container.hasArray) container.array else container.trimmedArray)).to(Iterable).asJava)
       builder.setRecordSchema(rv.schema.toProto)
       builder.setStartRecordNo(rv.startRecordNo)
       rv.outputRange match {

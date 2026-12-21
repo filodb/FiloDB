@@ -65,7 +65,7 @@ object NodeClusterActor {
                                 storeConfig: StoreConfig,
                                 downsampleConfig: DownsampleConfig = DownsampleConfig.disabled,
                                 overrideSchema: Boolean = true) {
-    import collection.JavaConverters._
+    import scala.jdk.CollectionConverters._
     val resourceConfig = ConfigFactory.parseMap(
       Map("num-shards" -> resources.numShards, "min-num-nodes" -> resources.minNumNodes).asJava)
     val config = IngestionConfig(dataset.ref, resourceConfig,
@@ -156,7 +156,7 @@ object NodeClusterActor {
   }
 
   object RemoteAddressExtension extends ExtensionId[RemoteAddressExtension] with ExtensionIdProvider {
-    override def lookup: ExtensionId[RemoteAddressExtension]= RemoteAddressExtension
+    override def lookup(): ExtensionId[RemoteAddressExtension]= RemoteAddressExtension
     override def createExtension(system: ExtendedActorSystem): RemoteAddressExtension =
       new RemoteAddressExtension(system)
     override def get(system: ActorSystem): RemoteAddressExtension = super.get(system)
@@ -247,7 +247,7 @@ private[filodb] class NodeClusterActor(settings: FilodbSettings,
     shardManager.logAllMappers("PostStop of NodeClusterActor")
     super.postStop()
     cluster.unsubscribe(self)
-    pubTask foreach (_.cancel)
+    pubTask foreach (_.cancel())
     // Publish one last update
     datasets.keys.foreach(shardManager.publishSnapshot)
     watcher ! NodeProtocol.PostStop(singletonProxy, cluster.selfAddress)
@@ -303,8 +303,8 @@ private[filodb] class NodeClusterActor(settings: FilodbSettings,
           //   val addr = if (ref.path.address.hasLocalScope) localRemoteAddr else ref.path.address
           //   addr == member.address
           // }
-          roleToCoords.transform { case (_, refs) => refs - ref }
-          roleToCoords.retain { case (role, refs) => refs.nonEmpty }
+          roleToCoords.mapValuesInPlace { case (_, refs) => refs - ref }
+          roleToCoords.filterInPlace { case (role, refs) => refs.nonEmpty }
 
         case None =>
           logger.info(s"Received MemberRemoved for stale member ${member.address}. It " +

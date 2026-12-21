@@ -173,7 +173,7 @@ case class MetricsCounter(otelCounter: Option[DoubleCounter],
   def increment(value: Long = 1, additionalAttributes: Map[String, String] = Map.empty): Unit = {
     val value2 = timeUnit match {
       case Some(unit) => unit.toNanos(value).toDouble / 1e9 // convert to seconds as double
-      case None => value
+      case None => value.toDouble
     }
     if (additionalAttributes.nonEmpty) {
       if (otelCounter.isDefined) otelCounter.get.add(value2, withAttributes(additionalAttributes))
@@ -191,11 +191,11 @@ case class MetricsUpDownCounter(otelCounter: Option[LongUpDownCounter],
   def increment(value: Long = 1, additionalAttributes: Map[String, String] = Map.empty): Unit = {
     if (additionalAttributes.nonEmpty) {
       // don't use foreach here since it results in lambda allocation on hot path
-      if (kamonCounter.isDefined) kamonCounter.get.withTags(TagSet.from(additionalAttributes)).increment(value)
+      if (kamonCounter.isDefined) kamonCounter.get.withTags(TagSet.from(additionalAttributes)).increment(value.toDouble)
       if (otelCounter.isDefined) otelCounter.get.add(value, withAttributes(additionalAttributes))
     } else {
       // don't use foreach here since it results in lambda allocation on hot path
-      if (kamonCounter.isDefined) kamonCounter.get.increment(value)
+      if (kamonCounter.isDefined) kamonCounter.get.increment(value.toDouble)
       if (otelCounter.isDefined) otelCounter.get.add(value, baseAttributes)
     }
   }
@@ -230,7 +230,7 @@ case class MetricsHistogram(otelHistogram: Option[DoubleHistogram],
   def record(value: Long, additionalAttributes: Map[String, String] = Map.empty): Unit = {
     val valueInSeconds = timeUnit match {
       case Some(unit) => unit.toNanos(value).toDouble / 1e9 // convert to seconds as double
-      case None => value
+      case None => value.toDouble
     }
 
     // report original value because instrument is already configured with time unit
@@ -301,7 +301,7 @@ private class FilodbMetrics(filodbMetricsConfig: Config) extends StrictLogging {
       sdkMeterProviderBuilder.registerView(InstrumentSelector.builder().setType(InstrumentType.HISTOGRAM).build(),
         View.builder().setAggregation(Aggregation.base2ExponentialBucketHistogram(64, 20)).build())
     } else {
-      import collection.JavaConverters._
+      import scala.jdk.CollectionConverters._
       val timeBuckets = otelConfig.customHistogramBucketsTime.map(Double.box).asJava
       sdkMeterProviderBuilder.registerView(InstrumentSelector.builder()
         .setType(InstrumentType.HISTOGRAM).setUnit("seconds")
@@ -352,8 +352,8 @@ private class FilodbMetrics(filodbMetricsConfig: Config) extends StrictLogging {
 
       val future = Observable.intervalWithFixedDelay(0.seconds, otelConfig.exportIntervalSeconds.seconds).foreach { _ =>
         processInfo.updateAttributes()
-        memRss.update(processInfo.getResidentSetSize)
-        memVms.update(processInfo.getVirtualSize)
+        memRss.update(processInfo.getResidentSetSize.toDouble)
+        memVms.update(processInfo.getVirtualSize.toDouble)
         cpuSystemTime.update(processInfo.getKernelTime.toDouble)
         cpuUserTime.update(processInfo.getUserTime.toDouble)
         majorPageFaults.update(processInfo.getMajorFaults.toDouble)

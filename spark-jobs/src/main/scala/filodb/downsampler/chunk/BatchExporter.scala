@@ -169,17 +169,15 @@ case class BatchExporter(downsamplerSettings: DownsamplerSettings, userStartTime
       dataSeq.append(result)
     }
     // append all fixed column values
-    dataSeq.append(
-      exportData.metric,
-      exportData.labels,
-      exportData.epoch_timestamp,
-      exportData.timestamp,
-      exportData.value,
-      exportData.year,
-      exportData.month,
-      exportData.day,
-      exportData.hour
-    )
+    dataSeq += exportData.metric
+    dataSeq += exportData.labels
+    dataSeq += exportData.epoch_timestamp
+    dataSeq += exportData.timestamp
+    dataSeq += exportData.value
+    dataSeq += exportData.year
+    dataSeq += exportData.month
+    dataSeq += exportData.day
+    dataSeq += exportData.hour
     Row.fromSeq(dataSeq.toSeq)
   }
 

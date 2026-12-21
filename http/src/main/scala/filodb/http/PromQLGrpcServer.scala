@@ -342,9 +342,7 @@ class PromQLGrpcServer(queryPlannerSelector: String => QueryPlanner,
   def start(): Unit = {
     server.start()
     logger.info("Server started, listening on " + this.port)
-    Runtime.getRuntime.addShutdownHook(new Thread() {
-      () => PromQLGrpcServer.this.stop()
-    })
+    Runtime.getRuntime.addShutdownHook(new Thread(() => PromQLGrpcServer.this.stop()))
   }
 
 }

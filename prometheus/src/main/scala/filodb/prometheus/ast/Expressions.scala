@@ -125,7 +125,7 @@ case class BinaryExpression(lhs: Expression,
           ScalarVectorBinaryOperation(operator.getPlanOperator, scalar, seriesPlanRhs, scalarIsLhs = true)
 
         // node_info + scalar(http_requests)
-        case (lh: PeriodicSeries, rh: Function) if rh.isScalarFunction =>
+        case (lh: PeriodicSeries, rh: Function) if rh.isScalarFunction() =>
           val scalar = rh.toSeriesPlan(timeParams).asInstanceOf[ScalarPlan]
           val seriesPlanlhs = lh.toSeriesPlan(timeParams)
           ScalarVectorBinaryOperation(operator.getPlanOperator, scalar, seriesPlanlhs, scalarIsLhs = false)

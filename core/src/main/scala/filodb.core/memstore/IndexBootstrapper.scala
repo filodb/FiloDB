@@ -61,7 +61,7 @@ class RawIndexBootstrapper(colStore: ColumnStore) {
       .countL
       .map { count =>
         index.refreshReadersBlocking()
-        recoverIndexLatency.update(System.currentTimeMillis() - start)
+        recoverIndexLatency.update((System.currentTimeMillis() - start).toDouble)
         count
       }
   }
@@ -304,7 +304,7 @@ class DownsampleIndexBootstrapper(colStore: ColumnStore,
         // Note that we do not set an end time for the Synced here, instead
         // we will do it from DownsampleTimeSeriesShard
         index.refreshReadersBlocking()
-        recoverIndexLatency.update(System.currentTimeMillis() - startCheckpoint)
+        recoverIndexLatency.update((System.currentTimeMillis() - startCheckpoint).toDouble)
         count
       }
   }
@@ -363,7 +363,7 @@ class DownsampleIndexBootstrapper(colStore: ColumnStore,
         // update is parallel it makes sense to wait for all to be added to index
         index.commit()
         index.refreshReadersBlocking()
-        recoverIndexLatency.update(System.currentTimeMillis() - start)
+        recoverIndexLatency.update((System.currentTimeMillis() - start).toDouble)
         count
       }
   }

@@ -416,7 +416,7 @@ extends ChunkMap(initMapSize) with ReadablePartition {
       Long.MaxValue
     } else {
       // Acquire shared lock to safely access the native pointer.
-      chunkmapWithShared(ChunkSetInfo(chunkmapDoGetFirst).startTime)
+      chunkmapWithShared(ChunkSetInfo(chunkmapDoGetFirst()).startTime)
     }
   }
 
@@ -431,7 +431,7 @@ extends ChunkMap(initMapSize) with ReadablePartition {
       currentInfo.endTime
     } else if (numChunks > 0) {
       // Acquire shared lock to safely access the native pointer.
-      chunkmapWithShared(infoLast.endTime)
+      chunkmapWithShared(infoLast().endTime)
     } else {
       -1
     }
@@ -468,7 +468,7 @@ extends ChunkMap(initMapSize) with ReadablePartition {
   private def infoGet(id: ChunkID): ChunkSetInfo = ChunkSetInfo(chunkmapDoGet(id))
 
   // Caller must hold lock on the inherited map.
-  private[core] def infoLast(): ChunkSetInfo = ChunkSetInfo(chunkmapDoGetLast)
+  private[core] def infoLast(): ChunkSetInfo = ChunkSetInfo(chunkmapDoGetLast())
 
   private def infoPut(info: ChunkSetInfo): Unit = {
     chunkmapWithExclusive(chunkmapDoPut(info.infoAddr, newestFlushedID))

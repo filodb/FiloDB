@@ -124,6 +124,9 @@ class SingleClusterPlanner(val dataset: Dataset,
           throw new BadQueryException(s"Queries on shard key column '$col' do not support all regular expressions. " +
             "Only exact match (=) or pipe-separated alternatives (=~'val1|val2') are supported. " +
             s"Received regex: '${regex.value}'")
+        case ColumnFilter(col, other) =>
+          throw new BadQueryException(s"Queries on shard key column '$col' only support exact match (=) or " +
+            s"pipe-separated alternatives (=~'val1|val2'). Received filter: '$other'")
       }
       (filter.column, values)
     }.toMap
@@ -287,7 +290,7 @@ class SingleClusterPlanner(val dataset: Dataset,
       //For binary join LHS & RHS should have same times
       val boundParams = periodicSeriesPlan.get.head match {
         case p: PeriodicSeries => (p.startMs, p.stepMs, WindowConstants.staleDataLookbackMillis,
-          p.offsetMs.getOrElse(0L), p.atMs.getOrElse(0), p.endMs)
+          p.offsetMs.getOrElse(0L), p.atMs.getOrElse(0L), p.endMs)
         case w: PeriodicSeriesWithWindowing => (w.startMs, w.stepMs, w.window, w.offsetMs.getOrElse(0L),
           w.atMs.getOrElse(0L), w.endMs)
         case _  => throw new UnsupportedOperationException(s"Invalid plan: ${periodicSeriesPlan.get.head}")

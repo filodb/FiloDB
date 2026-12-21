@@ -191,7 +191,7 @@ final case class SetOperatorExec(queryContext: QueryContext,
         result.put(jk, arrayBuffer)
       }
     }
-    result.valuesIterator.map(_.toIterator).flatten
+    result.valuesIterator.map(_.iterator).flatten
   }
   // scalastyle:on method.length
 
@@ -336,7 +336,7 @@ final case class SetOperatorExec(queryContext: QueryContext,
       // value defined for that time instant
       case (lhs, rhs)  =>
         OrSetOpIteratorWrapper(lhs, rhs).joined()
-    }.toIterator
+    }.iterator
   }
   //scalastyle:on method.length
 

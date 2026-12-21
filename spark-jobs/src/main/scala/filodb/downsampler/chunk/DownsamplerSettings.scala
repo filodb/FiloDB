@@ -120,7 +120,7 @@ class DownsamplerSettings(conf: Config = ConfigFactory.empty()) extends Serializ
             fields.append(StructField(pair._2, StringType, true))
         }
         // append all fixed columns
-        fields.append(
+        fields ++= Seq(
           StructField(COL_METRIC, StringType, false),
           StructField(COL_LABELS, MapType(StringType, StringType)),
           StructField(COL_EPOCH_TIMESTAMP, LongType, false),

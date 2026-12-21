@@ -128,9 +128,9 @@ class LocalPartitionDistConcatExecSpec extends AnyFunSpec with Matchers with Sca
     leafExecPlan.addRangeVectorTransformer(transformer)
 
     val topK = LocalPartitionReduceAggregateExec(QueryContext(), dummyDispatcher,
-      Array[ExecPlan](leafExecPlan), AggregationOperator.TopK, Seq(1.0))
+      Array[ExecPlan](leafExecPlan).toIndexedSeq, AggregationOperator.TopK, Seq(1.0))
     val sum = LocalPartitionReduceAggregateExec(QueryContext(), dummyDispatcher,
-      Array[ExecPlan](leafExecPlan), AggregationOperator.Sum, Seq(0))
+      Array[ExecPlan](leafExecPlan).toIndexedSeq, AggregationOperator.Sum, Seq(0))
     val binaryjoin1 = BinaryJoinExec(QueryContext(), dummyDispatcher,
       Seq(topK), Seq(sum), BinaryOperator.ADD, Cardinality.OneToOne,
       None, Nil, Nil, "__name__", Some(RvRange(startMs = 0, endMs = 19, stepMs = 1)))
@@ -159,9 +159,9 @@ class LocalPartitionDistConcatExecSpec extends AnyFunSpec with Matchers with Sca
     leafExecPlan.addRangeVectorTransformer(transformer)
 
     val count = LocalPartitionReduceAggregateExec(QueryContext(), dummyDispatcher,
-      Array[ExecPlan](leafExecPlan), AggregationOperator.Count, Seq(1.0))
+      Array[ExecPlan](leafExecPlan).toIndexedSeq, AggregationOperator.Count, Seq(1.0))
     val sum = LocalPartitionReduceAggregateExec(QueryContext(), dummyDispatcher,
-      Array[ExecPlan](leafExecPlan), AggregationOperator.Sum, Seq(0))
+      Array[ExecPlan](leafExecPlan).toIndexedSeq, AggregationOperator.Sum, Seq(0))
     val binaryjoin1 = BinaryJoinExec(QueryContext(), dummyDispatcher,
       Seq(count), Seq(sum), BinaryOperator.ADD, Cardinality.OneToOne,
       None, Nil, Nil, "__name__", Some(RvRange(startMs = 0, endMs = 19, stepMs = 1)))
@@ -188,7 +188,7 @@ class LocalPartitionDistConcatExecSpec extends AnyFunSpec with Matchers with Sca
       Some(RvRange(0, 10, 100)), Seq(UnsafeUtils.ZeroPointer.asInstanceOf[ExecPlan]))
 
     val exec = LocalPartitionReduceAggregateExec(QueryContext(), dummyDispatcher,
-      Array[ExecPlan](exec1, exec2), AggregationOperator.Sum, Seq(0))
+      Array[ExecPlan](exec1, exec2).toIndexedSeq, AggregationOperator.Sum, Seq(0))
 
     val rs1 = exec1.reduceSchemas(ResultSchema(List(ColumnInfo("timestamp",
       TimestampColumn), ColumnInfo("value", DoubleColumn)), 1, Map(), Some(430), List(0, 1)),

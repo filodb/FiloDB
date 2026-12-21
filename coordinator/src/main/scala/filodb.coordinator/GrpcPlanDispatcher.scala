@@ -65,7 +65,7 @@ case class GrpcPlanDispatcher(endpoint: String, requestTimeoutMs: Long) extends 
     // by GrpcPlanDispatcher is GenericRemoteExec
     val genericRemoteExec = plan.execPlan.asInstanceOf[GenericRemoteExec]
     import filodb.coordinator.ProtoConverters._
-    val protoPlan = genericRemoteExec.execPlan.toExecPlanContainerProto
+    val protoPlan = genericRemoteExec.execPlan.toExecPlanContainerProto()
     val queryContextProto = genericRemoteExec.execPlan.queryContext.toProto
     val remoteExecPlan : RemoteExecPlan = RemoteExecPlan.newBuilder()
       .setExecPlan(protoPlan)
@@ -101,7 +101,7 @@ case class GrpcPlanDispatcher(endpoint: String, requestTimeoutMs: Long) extends 
     }
     import filodb.query.ProtoConverters._
     val taskOfList: Task[List[GrpcMultiPartitionQueryService.StreamingResponse]] = observableResponse.toListL
-    taskOfList.map(_.toIterator.toQueryResponse)
+    taskOfList.map(_.iterator.toQueryResponse)
   }
 
   // Currently, we do not use streaming for dispatching execution plans withing FiloDB clusters, even though

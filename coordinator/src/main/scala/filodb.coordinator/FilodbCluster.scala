@@ -29,7 +29,7 @@ import filodb.core.store.MetaStore
   */
 object FilodbCluster extends ExtensionId[FilodbCluster] with ExtensionIdProvider {
   override def get(system: ActorSystem): FilodbCluster = super.get(system)
-  override def lookup: ExtensionId[_ <: Extension] = FilodbCluster
+  override def lookup(): ExtensionId[_ <: Extension] = FilodbCluster
   override def createExtension(system: ExtendedActorSystem): FilodbCluster = new FilodbCluster(system)
 }
 
@@ -187,7 +187,7 @@ final class FilodbCluster(val system: ExtendedActorSystem, overrideConfig: Confi
     implicit val timeout: akka.util.Timeout = Timeout(15.seconds)
     // Reset shuts down all ingestion and query actors on this node
     // TODO: be sure that status gets updated across cluster?
-    (coordinatorActor ? NodeProtocol.ResetState).map(_ ⇒ Done)
+    (coordinatorActor ? NodeProtocol.ResetState).map(_ => Done)
   }
 
   // TODO: hook into service-stop "forcefully kill connections?"  Maybe send each outstanding query "TooBad" etc.

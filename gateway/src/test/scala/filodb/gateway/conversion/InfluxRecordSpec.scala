@@ -122,7 +122,7 @@ class InfluxRecordSpec extends AnyFunSpec with Matchers {
       val builder = new RecordBuilder(MemFactory.onHeapFactory)
       println(recordOpts(0).get)
       recordOpts(0).get.addToBuilder(builder)
-      builder.allContainers.head.countRecords shouldEqual 1
+      builder.allContainers.head.countRecords() shouldEqual 1
 
       val ingSchema = Schemas.promHistogram.ingestionSchema
       builder.allContainers.head.foreach { case (base, offset) =>

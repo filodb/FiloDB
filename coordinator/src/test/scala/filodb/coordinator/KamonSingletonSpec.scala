@@ -1,8 +1,10 @@
 package filodb.coordinator
 
-import org.scalatest.{BeforeAndAfterEach, FunSpec, Matchers}
+import org.scalatest.BeforeAndAfterEach
+import org.scalatest.funspec.AnyFunSpec
+import org.scalatest.matchers.should.Matchers
 
-class KamonSingletonSpec extends FunSpec with Matchers with BeforeAndAfterEach {
+class KamonSingletonSpec extends AnyFunSpec with Matchers with BeforeAndAfterEach {
 
   override def beforeEach(): Unit = {
     // Reset the initialization state before each test

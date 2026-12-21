@@ -1017,7 +1017,7 @@ class ParserSpec extends AnyFunSpec with Matchers {
       Parser.parseQuery(spec.query) match {
         case SubqueryExpression(_, SubqueryClause(window, step), offset, atTimestamp, _) =>
           window.millis(0) shouldEqual spec.windowDuration.toMillis
-          step.map(_.millis(0)).getOrElse(0) shouldEqual spec.stepDuration.toMillis
+          step.map(_.millis(0)).getOrElse(0L) shouldEqual spec.stepDuration.toMillis
           offset.get.millis(0) shouldEqual spec.offsetDuration.toMillis
           atTimestamp shouldEqual spec.atTimestamp
       }

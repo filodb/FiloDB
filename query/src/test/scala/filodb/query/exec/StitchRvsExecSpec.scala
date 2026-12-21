@@ -200,7 +200,7 @@ class StitchRvsExecSpec extends AnyFunSpec with Matchers with ScalaFutures {
 
     // Notice how the output RVRange is same as the one passed during initialization of the StitchRvsExec
     output.head.outputRange shouldEqual Some(RvRange(0, 10, 150))
-    compareIter(output.head.rows().map(r => (r.getLong(0), r.getDouble(1))) , expected.toIterator)
+    compareIter(output.head.rows().map(r => (r.getLong(0), r.getDouble(1))) , expected.iterator)
   }
 
 
@@ -250,7 +250,7 @@ class StitchRvsExecSpec extends AnyFunSpec with Matchers with ScalaFutures {
         .toListL.runToFuture.futureValue
         output.size shouldEqual 1
         output.head.outputRange shouldEqual None
-        compareIter(output.head.rows().map(r => (r.getLong(0), r.getDouble(1))) , expected.toIterator)
+        compareIter(output.head.rows().map(r => (r.getLong(0), r.getDouble(1))) , expected.iterator)
   }
 
   it ("should reduce result schemas with different fixedVecLengths without error") {
@@ -387,7 +387,7 @@ class StitchRvsExecSpec extends AnyFunSpec with Matchers with ScalaFutures {
     }
     val result = StitchRvsExec.merge(inputSeq, Some(RvRange(startMs = minTs, endMs = maxTs, stepMs = expectedStep)))
       .map(r => (r.getLong(0), r.getLong(2), r.getDouble(1)))
-    compareIterAvg(result, expected.toIterator)
+    compareIterAvg(result, expected.iterator)
   }
 
   it("should honor the passed RvRange from planner when generating rows") {
@@ -584,7 +584,7 @@ class StitchRvsExecSpec extends AnyFunSpec with Matchers with ScalaFutures {
       QuerySession.makeForTestingOnly()).toListL.runToFuture.futureValue
     output.size shouldEqual 1
     compareIter(output.head.rows().map(r => (r.getLong(0), r.getDouble(1))),
-      Seq((10L, 1d), (20L, 1d), (30L, 1d), (40L, 1d), (50L, 1d), (60L, Double.NaN)).toIterator)
+      Seq((10L, 1d), (20L, 1d), (30L, 1d), (40L, 1d), (50L, 1d), (60L, Double.NaN)).iterator)
   }
 
   it("should sum overlapping histogram partial results in compose when overlapMerge is Sum") {
@@ -607,7 +607,7 @@ class StitchRvsExecSpec extends AnyFunSpec with Matchers with ScalaFutures {
       QuerySession.makeForTestingOnly()).toListL.runToFuture.futureValue
     output.size shouldEqual 1
     compareIterHist(output.head.rows().map(r => (r.getLong(0), r.getHistogram(1).asInstanceOf[HistogramWithBuckets])),
-      Seq((10L, h1), (20L, MutableHistogram(buckets, Array(11d, 22d, 33d))), (30L, h2)).toIterator)
+      Seq((10L, h1), (20L, MutableHistogram(buckets, Array(11d, 22d, 33d))), (30L, h2)).iterator)
   }
 
   it("should sum overlapping histograms with max/min columns in compose when overlapMerge is Sum") {
@@ -639,8 +639,8 @@ class StitchRvsExecSpec extends AnyFunSpec with Matchers with ScalaFutures {
     val rows = output.head.rows().map(r =>
       (r.getLong(0), r.getHistogram(1).asInstanceOf[HistogramWithBuckets], r.getDouble(2), r.getDouble(3))).toList
     rows.map(_._1) shouldEqual Seq(10L, 20L, 30L)
-    compareIterHist(rows.map(r => (r._1, r._2)).toIterator,
-      Seq((10L, h1), (20L, MutableHistogram(buckets, Array(11d, 22d, 33d))), (30L, h2)).toIterator)
+    compareIterHist(rows.map(r => (r._1, r._2)).iterator,
+      Seq((10L, h1), (20L, MutableHistogram(buckets, Array(11d, 22d, 33d))), (30L, h2)).iterator)
     rows.map(r => (r._3, r._4)) shouldEqual Seq((3d, 0.5d), (9d, 0.25d), (8d, 0.75d))
   }
 
@@ -659,7 +659,7 @@ class StitchRvsExecSpec extends AnyFunSpec with Matchers with ScalaFutures {
         overlapMerge = overlapMerge, isHistogram = true)
       .map(r => (r.getLong(0), r.getHistogram(1).asInstanceOf[HistogramWithBuckets]))
 
-    compareIterHist(result, expected.toIterator)
+    compareIterHist(result, expected.iterator)
   }
 
   def mergeAndValidate(rvs: Seq[Seq[(Long, Double)]], expected: Seq[(Long, Double)],
@@ -676,7 +676,7 @@ class StitchRvsExecSpec extends AnyFunSpec with Matchers with ScalaFutures {
     val result = StitchRvsExec.merge(inputSeq, Some(RvRange(startMs = minTs, endMs = maxTs, stepMs = expectedStep)),
         overlapMerge = overlapMerge)
       .map(r => (r.getLong(0), r.getDouble(1)))
-    compareIter(result, expected.toIterator)
+    compareIter(result, expected.iterator)
   }
 
   @tailrec

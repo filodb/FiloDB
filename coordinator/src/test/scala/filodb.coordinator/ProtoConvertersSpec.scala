@@ -83,7 +83,7 @@ class ProtoConvertersSpec extends AnyFunSpec with Matchers {
     }
 
     val execPlan = filodb.query.exec.LabelCardinalityReduceExec(qContext, inProcessDispatcher, leaves)
-    execPlan.toProto.fromProto(qContext) shouldEqual execPlan
+    execPlan.toProto().fromProto(qContext) shouldEqual execPlan
   }
 
   // Helper to create mock RangeVector with double values
@@ -147,7 +147,7 @@ class ProtoConvertersSpec extends AnyFunSpec with Matchers {
     val qContext = QueryContext()
     val execPlan = MultiSchemaPartitionsExec(qContext, inProcessDispatcher,
       dsRef, 0, filters, AllChunkScan, "_metric_")
-    execPlan.toProto.fromProto(qContext) shouldEqual execPlan
+    execPlan.toProto().fromProto(qContext) shouldEqual execPlan
   }
 
   it("should convert StitchRvsExec with overlapMerge to proto and back") {
@@ -158,7 +158,7 @@ class ProtoConvertersSpec extends AnyFunSpec with Matchers {
         StitchOverlapMerge.Min).foreach { overlapMerge =>
       val execPlan = StitchRvsExec(qContext, inProcessDispatcher, Some(RvRange(1000, 100, 2000)), children,
         overlapMerge = overlapMerge)
-      execPlan.toProto.fromProto(qContext) shouldEqual execPlan
+      execPlan.toProto().fromProto(qContext) shouldEqual execPlan
     }
   }
 
@@ -199,7 +199,7 @@ class ProtoConvertersSpec extends AnyFunSpec with Matchers {
     try {
       val actorRef = system.actorOf(DummyActor.props)
       val dispatcher = ActorPlanDispatcher(actorRef, "testCluster")
-      dispatcher shouldEqual dispatcher.toProto.fromProto
+      dispatcher shouldEqual dispatcher.toProto().fromProto
     } finally {
       if (ownActorSystem) {
         ActorSystemHolder.terminateActorSystem()

@@ -4,6 +4,8 @@ import java.util
 import java.util.concurrent.locks.ReentrantLock
 import javax.naming.ServiceUnavailableException
 
+import scala.collection.immutable.ArraySeq
+
 import com.kenai.jffi.{MemoryIO, PageManager}
 import com.typesafe.scalalogging.StrictLogging
 
@@ -129,7 +131,7 @@ class PageAlignedBlockManager(val totalMemorySizeInBytes: Long,
 
   val mask = PageManager.PROT_READ | PageManager.PROT_EXEC | PageManager.PROT_WRITE
 
-  import collection.JavaConverters._
+  import scala.jdk.CollectionConverters._
 
   protected var firstPageAddress: Long = 0L
 
@@ -196,7 +198,7 @@ class PageAlignedBlockManager(val totalMemorySizeInBytes: Long,
           use(block, odp)
           allocated(i) = block
         }
-        allocated
+        ArraySeq.unsafeWrapArray(allocated)
       } else {
         logger.warn(s"Out of blocks to allocate!  num_blocks=$num num_bytes=$memorySize freeBlocks=${freeBlocks.size}")
         Seq.empty[Block]

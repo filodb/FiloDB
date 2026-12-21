@@ -2,6 +2,8 @@ package filodb.core.memstore
 
 import java.lang.management.ManagementFactory
 
+import scala.annotation.nowarn
+
 import com.typesafe.config.{Config, ConfigRenderOptions}
 import com.typesafe.scalalogging.StrictLogging
 
@@ -114,6 +116,8 @@ object AutoMemoryAllocUtil extends StrictLogging {
       blockMemForDatasetPercent / 100 / 100 / numShardsPerNode).toLong
   }
 
+  // getTotalMemorySize() replaces this only from JDK 14; we still support running on JDK 11
+  @nowarn("cat=deprecation")
   private lazy val containerMemory = ManagementFactory.getOperatingSystemMXBean()
     .asInstanceOf[com.sun.management.OperatingSystemMXBean].getTotalPhysicalMemorySize()
   private lazy val currentJavaHeapMemory = Runtime.getRuntime().maxMemory()

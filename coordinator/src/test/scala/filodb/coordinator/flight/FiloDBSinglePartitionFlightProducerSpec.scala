@@ -27,7 +27,7 @@ import filodb.query.{BinaryOperator, Cardinality, QueryError, QueryResult}
 class FiloDBSinglePartitionFlightProducerSpec extends AnyFunSpec with Matchers with BeforeAndAfter
                                                   with BeforeAndAfterAll with ScalaFutures {
   System.setProperty("arrow.memory.debug.allocator", "true") // allows debugging of memory leaks - look into logs
-  implicit val s = monix.execution.Scheduler.Implicits.global
+  implicit val s: monix.execution.Scheduler = monix.execution.Scheduler.Implicits.global
   val config = ConfigFactory.parseString("""
                                            |filodb.memstore.max-partitions-on-heap-per-shard = 1100
                                            |filodb.memstore.ensure-block-memory-headroom-percent = 10
@@ -39,7 +39,7 @@ class FiloDBSinglePartitionFlightProducerSpec extends AnyFunSpec with Matchers w
     .withFallback(ConfigFactory.load("application_test.conf")).resolve()
 
   private val memStore = new TimeSeriesMemStore(config.getConfig("filodb"), new NullColumnStore, new NullColumnStore, new InMemoryMetaStore())
-  implicit override val patienceConfig = PatienceConfig(timeout = Span(10, Seconds), interval = Span(50, Millis))
+  implicit override val patienceConfig: PatienceConfig = PatienceConfig(timeout = Span(10, Seconds), interval = Span(50, Millis))
 
   private val allocator = FlightAllocator.newChildAllocatorForTesting("FlightQueryProducerSpec", 0, 3000000)
   private var querySession: QuerySession = _

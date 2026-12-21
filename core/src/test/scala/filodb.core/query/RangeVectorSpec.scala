@@ -53,7 +53,7 @@ class RangeVectorSpec  extends AnyFunSpec with Matchers {
 
   it("should be able to share containers across multiple SerializedRangeVectors") {
     val rvs = Seq(new TuplesRangeVector(tuples take 400), new TuplesRangeVector(tuples drop 400))
-    val schema = SerializedRangeVector.toSchema(cols)
+    val schema = SerializedRangeVector.toSchema(cols.toIndexedSeq)
     val builder = SerializedRangeVector.newBuilder()
 
     // Sharing one builder across multiple input RangeVectors
