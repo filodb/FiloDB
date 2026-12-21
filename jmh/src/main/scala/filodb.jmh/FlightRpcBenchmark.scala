@@ -10,7 +10,6 @@ import akka.actor.{ActorSystem, Address, RootActorPath}
 import akka.serialization.SerializationExtension
 import com.typesafe.config.{ConfigFactory, ConfigValueFactory}
 import com.typesafe.scalalogging.StrictLogging
-import io.grpc.netty.{NegotiationType, NettyChannelBuilder}
 import monix.execution.Scheduler
 import org.apache.arrow.flight.Location
 import org.openjdk.jmh.annotations._
@@ -34,30 +33,30 @@ import filodb.query.exec._
 import filodb.timeseries.TestTimeseriesProducer
 
 /**
- * JMH benchmark comparing two PromQL single and multi-partition query execution paths:
+ * JMH benchmark for Arrow Flight PromQL query execution, single and multi-partition:
  *
- *   A. Flight path  — PromQLGrpcServer (flight-multi-partition-service-enabled=true)
+ *   Multi-partition:  PromQLGrpcServer (flight-multi-partition-service-enabled=true)
  *                     → FiloDBMultiPartitionFlightProducer
  *                     → SingleClusterPlanner(flightEnabled=true)
  *                     → FlightPlanDispatcher
  *                     → FiloDBSinglePartitionFlightProducer
  *                     → TimeSeriesMemStore
  *
- *   B. Akka/gRPC path — PromQLGrpcServer (flight disabled)
- *                       → PromQLGrpcService (execStreaming)
- *                       → SingleClusterPlanner(flightEnabled=false)
- *                       → ActorPlanDispatcher
- *                       → NodeCoordinatorActor / QueryActor
- *                       → TimeSeriesMemStore
+ *   Single-partition: SingleClusterPlanner(flightEnabled=true)
+ *                     → FlightPlanDispatcher
+ *                     → FiloDBSinglePartitionFlightProducer
+ *                     → TimeSeriesMemStore
  *
- * Both servers are backed by the same FilodbCluster / TimeSeriesMemStore,
- * ensuring a fair comparison of transport overhead.
+ * There are no Akka benchmarks here: in a single JVM the Akka path sends to a local coordinator actor, with no
+ * serialization or network, so it is not comparable to Flight over loopback TCP. Compare the two transports
+ * in a real deployment with the plan-dispatch-latency metric (tag dispatcher=actor|flight).
+ *
+ * Query is selected with -Dfilodb.jmh.flight.query=raw|sumSumOverTime|empty (default raw).
  *
  * Port layout (avoids collisions with existing tests on 33815, 33816, 8888):
  *   akkaPort               = 33824   (Akka remote TCP)
  *   flightSinglePartPort   = 38824   (FiloDBSinglePartitionFlightProducer = akkaPort + 5000)
  *   flightGrpcPort         = 48824   (PromQLGrpcServer — flight path)
- *   akkaGrpcPort           = 58824   (PromQLGrpcServer — Akka/gRPC path)
  *
  * Run with:
  *   sbt "jmh/jmh:run -rf json -i 5 -wi 3 -f 1 \
@@ -100,7 +99,6 @@ class FlightRpcBenchmark extends StrictLogging {
   private val numQueries       = 50            // concurrent queries per invocation
   private val akkaPort         = 33824
   private val flightGrpcPort   = 48824
-  private val akkaGrpcPort     = 58824
 
   private val startTime        = System.currentTimeMillis - (3600 * 1000)
   private val queryIntervalMin = 55
@@ -121,7 +119,7 @@ class FlightRpcBenchmark extends StrictLogging {
     .resolve()
 
   // -------------------------------------------------------------------------
-  // FiloDB cluster — provides the coordinator actors (Akka path) and the
+  // FiloDB cluster — provides the coordinator actors (dataset setup, ingestion) and the
   // TimeSeriesMemStore reused by FiloDBSinglePartitionFlightProducer (flight path).
   // -------------------------------------------------------------------------
   val system       = ActorSystem("flight-benchmark", config)
@@ -153,7 +151,7 @@ class FlightRpcBenchmark extends StrictLogging {
 
   // -------------------------------------------------------------------------
   // Akka shard mapper — every shard maps to the real coordinator actor.
-  // Used by akkaPlanner (ActorPlanDispatcher path) and for data ingestion routing.
+  // Used only for data ingestion routing.
   // -------------------------------------------------------------------------
   private val akkaShardMapper = new ShardMapper(numShards)
   (0 until numShards).foreach { s =>
@@ -204,23 +202,16 @@ class FlightRpcBenchmark extends StrictLogging {
   logger.info("FlightMultiPartitionBenchmark: ingestion complete")
 
   // -------------------------------------------------------------------------
-  // Planners — differ in shardMapper and flightEnabled flag.
-  //   flightPlanner: flightShardMapper (fake remote refs) + flightEnabled=true
-  //                  → FlightPlanDispatcher targeting 127.0.0.1:38824
-  //   akkaPlanner:   akkaShardMapper (real local refs)  + flightEnabled=false
-  //                  → ActorPlanDispatcher → coordinator actor
+  // Planner — flightShardMapper (fake remote refs) + flightEnabled=true
+  //           → FlightPlanDispatcher targeting 127.0.0.1:38824
   // -------------------------------------------------------------------------
   private val flightPlanner = new SingleClusterPlanner(
     dataset, schemas, flightShardMapper, 0L, queryConfig,
     clusterName = "benchmark-flight", flightEnabled = true)
 
-  private val akkaPlanner = new SingleClusterPlanner(
-    dataset, schemas, akkaShardMapper, 0L, queryConfig,
-    clusterName = "benchmark-akka", flightEnabled = false)
-
   // -------------------------------------------------------------------------
   // FiloDBSinglePartitionFlightProducer — leaf executor for the flight path.
-  // Reads directly from the same TimeSeriesMemStore used by the Akka path.
+  // Reads directly from the cluster's TimeSeriesMemStore.
   // Binds to akkaPort + 5000 = 38824.
   // -------------------------------------------------------------------------
   private val memStore               = cluster.memStore.asInstanceOf[TimeSeriesMemStore]
@@ -244,21 +235,6 @@ class FlightRpcBenchmark extends StrictLogging {
   flightGrpcServer.start()
 
   // -------------------------------------------------------------------------
-  // PromQLGrpcServer — Akka/non-flight path (standard gRPC streaming, no Arrow Flight)
-  // -------------------------------------------------------------------------
-  private val akkaSvrConfig = config
-    .withValue("filodb.grpc.bind-grpc-port",
-      ConfigValueFactory.fromAnyRef(akkaGrpcPort))
-    .withValue("filodb.grpc.flight-multi-partition-service-enabled",
-      ConfigValueFactory.fromAnyRef(false))
-    .withValue("server.flight-client-enabled",
-      ConfigValueFactory.fromAnyRef(false))
-
-  private val akkaSettings   = new FilodbSettings(akkaSvrConfig)
-  private val akkaGrpcServer = new PromQLGrpcServer(_ => akkaPlanner, akkaSettings, Scheduler.global)
-  akkaGrpcServer.start()
-
-  // -------------------------------------------------------------------------
   // Clients
   // -------------------------------------------------------------------------
   private val flightMultiPartLocation = Location.forGrpcInsecure("localhost", flightGrpcPort)
@@ -268,17 +244,23 @@ class FlightRpcBenchmark extends StrictLogging {
   private val flightRootAllocator =
     FlightAllocator.newChildAllocatorForTesting("FlightBenchmarkRoot", 0, 500_000_000L)
 
-  // Non-flight gRPC channel (reused across invocations — gRPC channels are thread-safe)
-  private val akkaGrpcChannel = NettyChannelBuilder
-    .forAddress("127.0.0.1", akkaGrpcPort)
-    .negotiationType(NegotiationType.PLAINTEXT)
-    .maxInboundMessageSize(104857600)
-    .build()
-
   // -------------------------------------------------------------------------
   // Query parameters shared by all benchmark methods
   // -------------------------------------------------------------------------
-  private val promQL     = """heap_usage0{_ws_="demo",_ns_="App-2"}"""
+  // Query preset, selected with -Dfilodb.jmh.flight.query=<name> (default: raw).
+  // Presets avoid passing PromQL (braces, quotes, spaces) through sbt/JMH argument parsing.
+  // TestTimeseriesProducer writes all series under _ns_="App-0". "empty" is the query this benchmark originally
+  // used (_ns_="App-2"); it matches no series, so it only measures the round trip of an empty result.
+  private val queryPresets = Map(
+    "raw"            -> """heap_usage0{_ws_="demo",_ns_="App-0"}""",
+    "sumSumOverTime" -> """sum(sum_over_time(heap_usage0{_ws_="demo",_ns_="App-0"}[5m]))""",
+    "empty"          -> """heap_usage0{_ws_="demo",_ns_="App-2"}"""
+  )
+  private val queryPreset = sys.props.getOrElse("filodb.jmh.flight.query", "raw")
+  private val promQL     = queryPresets.getOrElse(queryPreset,
+    throw new IllegalArgumentException(s"Unknown filodb.jmh.flight.query=$queryPreset; " +
+      s"valid values: ${queryPresets.keys.mkString(", ")}"))
+  logger.info(s"FlightRpcBenchmark query preset=$queryPreset promQL=$promQL")
   private val queryStart = startTime / 1000 + (7 * 60)
   private val queryEnd   = queryStart + queryIntervalMin * 60
 
@@ -290,12 +272,8 @@ class FlightRpcBenchmark extends StrictLogging {
 
   private val flightSucceeded   = new AtomicInteger(0)
   private val flightFailed      = new AtomicInteger(0)
-  private val akkaSucceeded     = new AtomicInteger(0)
-  private val akkaFailed        = new AtomicInteger(0)
   private val flightSpSucceeded = new AtomicInteger(0)
   private val flightSpFailed    = new AtomicInteger(0)
-  private val akkaSpSucceeded   = new AtomicInteger(0)
-  private val akkaSpFailed      = new AtomicInteger(0)
 
   // -------------------------------------------------------------------------
   // Helpers
@@ -306,25 +284,49 @@ class FlightRpcBenchmark extends StrictLogging {
 
 
   // -------------------------------------------------------------------------
+  // Setup check — runs the query once on the single-partition path and prints the result shape,
+  // so a benchmark run over a query that returns nothing (or errors) is noticed.
+  // -------------------------------------------------------------------------
+  @Setup(Level.Trial)
+  def verifyQuery(): Unit = {
+    val ctx   = mkCtx()
+    val alloc = new FlightAllocator(flightRootAllocator.newChildAllocator(
+      s"flight-verify-${System.nanoTime()}", 0, 50_000_000L))
+    try {
+      val session  = QuerySession(ctx, queryConfig, flightAllocator = Some(alloc))
+      val execPlan = flightPlanner.materialize(singlePartLogicalPlan, ctx)
+      val resp = Await.result(execPlan.dispatcher
+        .dispatch(ExecPlanWithClientParams(execPlan, ClientParams(60000), session), UnsupportedChunkSource())
+        .runToFuture, 60.seconds)
+      val shape = resp match {
+        case r: QueryResult =>
+          var samples = 0
+          r.result.foreach { rv => val it = rv.rows(); while (it.hasNext) { it.next(); samples += 1 }; it.close() }
+          s"series=${r.result.size} samples=$samples"
+        case e: QueryError  => s"ERROR ${e.t}"
+      }
+      // stderr, since the benchmark sets the root logger to ERROR
+      System.err.print(s"[FlightRpcBenchmark] preset=$queryPreset " +
+        s"root=${execPlan.getClass.getSimpleName} $shape\n")
+    } finally {
+      alloc.close()
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // Teardown
   // -------------------------------------------------------------------------
   @TearDown
   def teardown(): Unit = {
     flightGrpcServer.stop()
-    akkaGrpcServer.stop()
     singlePartFlightServer.shutdown()
     singlePartFlightServer.awaitTermination(30, TimeUnit.SECONDS)
-    akkaGrpcChannel.shutdown()
     flightRootAllocator.close()
     cluster.shutdown()
     logger.info(s"Flight  — succeeded: ${flightSucceeded.get}  failed: ${flightFailed.get}")
-    logger.info(s"Akka    — succeeded: ${akkaSucceeded.get}    failed: ${akkaFailed.get}")
     logger.info(s"Flight SP — succeeded: ${flightSpSucceeded.get}  failed: ${flightSpFailed.get}")
-    logger.info(s"Akka   SP — succeeded: ${akkaSpSucceeded.get}    failed: ${akkaSpFailed.get}")
     if (flightFailed.get   > 0) throw new RuntimeException(s"${flightFailed.get} flight queries failed")
-    if (akkaFailed.get     > 0) throw new RuntimeException(s"${akkaFailed.get} akka queries failed")
     if (flightSpFailed.get > 0) throw new RuntimeException(s"${flightSpFailed.get} flight SP queries failed")
-    if (akkaSpFailed.get   > 0) throw new RuntimeException(s"${akkaSpFailed.get} akka SP queries failed")
   }
 
   // =========================================================================
@@ -375,42 +377,6 @@ class FlightRpcBenchmark extends StrictLogging {
   }
 
   // =========================================================================
-  // Throughput benchmark — Akka / non-flight gRPC path
-  //
-  // Sends numQueries concurrent PromQLGrpcRemoteExec requests.
-  // Each request: client → gRPC execStreaming(akkaGrpcPort)
-  //   → PromQLGrpcService → SingleClusterPlanner(akka)
-  //   → ActorPlanDispatcher → NodeCoordinatorActor
-  //   → TimeSeriesMemStore
-  // =========================================================================
-  @Benchmark
-  @BenchmarkMode(Array(Mode.AverageTime, Mode.Throughput))
-  @OutputTimeUnit(TimeUnit.MILLISECONDS)
-  @OperationsPerInvocation(50)
-  def akkaGrpcMultiPartitionQuery(): Unit = {
-    val tasks = (0 until numQueries).map { _ =>
-      val ctx          = mkCtx()
-      val querySession = QuerySession(ctx, queryConfig)
-      val remoteExec   = PromQLGrpcRemoteExec(
-        channel                 = akkaGrpcChannel,
-        requestTimeoutMs        = 60000,
-        queryContext            = ctx,
-        dispatcher              = new InProcessPlanDispatcher(queryConfig),
-        dataset                 = dataset.ref,
-        plannerSelector         = "benchmark-akka",
-        destinationTsdbWorkUnit = "benchmark")
-      remoteExec.dispatcher
-        .dispatch(ExecPlanWithClientParams(remoteExec, ClientParams(60000), querySession),
-          UnsupportedChunkSource())
-        .map {
-          case _: QueryResult => akkaSucceeded.incrementAndGet()
-          case _: QueryError  => akkaFailed.incrementAndGet()
-        }
-    }
-    Await.result(monix.eval.Task.parSequenceUnordered(tasks).runToFuture, 120.seconds)
-  }
-
-  // =========================================================================
   // Latency benchmark — Flight path (SampleTime captures P50/P90/P99)
   // One query at a time; use alongside the throughput variants to get a full
   // latency distribution without queue buildup noise.
@@ -449,35 +415,6 @@ class FlightRpcBenchmark extends StrictLogging {
   }
 
   // =========================================================================
-  // Latency benchmark — Akka / non-flight gRPC path (SampleTime)
-  // =========================================================================
-  @Benchmark
-  @BenchmarkMode(Array(Mode.SampleTime))
-  @OutputTimeUnit(TimeUnit.MILLISECONDS)
-  def akkaSingleQueryLatency(): Unit = {
-    val ctx          = mkCtx()
-    val querySession = QuerySession(ctx, queryConfig)
-    val remoteExec   = PromQLGrpcRemoteExec(
-      channel                 = akkaGrpcChannel,
-      requestTimeoutMs        = 60000,
-      queryContext            = ctx,
-      dispatcher              = new InProcessPlanDispatcher(queryConfig),
-      dataset                 = dataset.ref,
-      plannerSelector         = "benchmark-akka",
-      destinationTsdbWorkUnit = "benchmark")
-    Await.result(
-      remoteExec.dispatcher
-        .dispatch(ExecPlanWithClientParams(remoteExec, ClientParams(60000), querySession),
-          UnsupportedChunkSource())
-        .map {
-          case _: QueryResult => akkaSucceeded.incrementAndGet()
-          case _: QueryError  => akkaFailed.incrementAndGet()
-        }
-        .runToFuture,
-      60.seconds)
-  }
-
-  // =========================================================================
   // Throughput benchmark — Flight single-partition path (bypasses PromQLGrpcServer)
   //
   // Directly materializes ExecPlan via flightPlanner (spread=0 → 1 shard) and
@@ -513,33 +450,6 @@ class FlightRpcBenchmark extends StrictLogging {
   }
 
   // =========================================================================
-  // Throughput benchmark — Akka single-partition path (bypasses PromQLGrpcServer)
-  //
-  // Directly materializes ExecPlan via akkaPlanner (spread=0 → 1 shard) and
-  // dispatches it.  Leaf plans carry ActorPlanDispatcher → QueryActor →
-  // TimeSeriesMemStore.
-  // =========================================================================
-  @Benchmark
-  @BenchmarkMode(Array(Mode.AverageTime, Mode.Throughput))
-  @OutputTimeUnit(TimeUnit.MILLISECONDS)
-  @OperationsPerInvocation(50)
-  def akkaSinglePartitionQuery(): Unit = {
-    val tasks = (0 until numQueries).map { _ =>
-      val ctx          = mkCtx()
-      val querySession = QuerySession(ctx, queryConfig)
-      val execPlan     = akkaPlanner.materialize(singlePartLogicalPlan, ctx)
-      execPlan.dispatcher
-        .dispatch(ExecPlanWithClientParams(execPlan, ClientParams(60000), querySession),
-          UnsupportedChunkSource())
-        .map {
-          case _: QueryResult => akkaSpSucceeded.incrementAndGet()
-          case _: QueryError  => akkaSpFailed.incrementAndGet()
-        }
-    }
-    Await.result(monix.eval.Task.parSequenceUnordered(tasks).runToFuture, 120.seconds)
-  }
-
-  // =========================================================================
   // Latency benchmark — Flight single-partition path (SampleTime, no queuing)
   // =========================================================================
   @Benchmark
@@ -566,28 +476,6 @@ class FlightRpcBenchmark extends StrictLogging {
     } finally {
       flightAlloc.close()
     }
-  }
-
-  // =========================================================================
-  // Latency benchmark — Akka single-partition path (SampleTime, no queuing)
-  // =========================================================================
-  @Benchmark
-  @BenchmarkMode(Array(Mode.SampleTime))
-  @OutputTimeUnit(TimeUnit.MILLISECONDS)
-  def akkaSinglePartitionLatency(): Unit = {
-    val ctx          = mkCtx()
-    val querySession = QuerySession(ctx, queryConfig)
-    val execPlan     = akkaPlanner.materialize(singlePartLogicalPlan, ctx)
-    Await.result(
-      execPlan.dispatcher
-        .dispatch(ExecPlanWithClientParams(execPlan, ClientParams(60000), querySession),
-          UnsupportedChunkSource())
-        .map {
-          case _: QueryResult => akkaSpSucceeded.incrementAndGet()
-          case _: QueryError  => akkaSpFailed.incrementAndGet()
-        }
-        .runToFuture,
-      60.seconds)
   }
 
 }

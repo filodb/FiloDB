@@ -2,7 +2,8 @@ package filodb.coordinator.flight
 
 import java.net.InetAddress
 import java.util.Collections
-import java.util.concurrent.Executors
+import java.util.concurrent.{Executors, ExecutorService, ForkJoinPool, ForkJoinWorkerThread}
+import java.util.concurrent.atomic.AtomicInteger
 
 import scala.annotation.nowarn
 
@@ -18,6 +19,7 @@ import org.apache.arrow.flight.auth.ServerAuthHandler
 import org.apache.arrow.memory.BufferAllocator
 
 import filodb.core.memstore.TimeSeriesStore
+import filodb.core.metrics.FilodbMetrics
 import filodb.core.query._
 import filodb.query.{QueryError, QueryResponse}
 import filodb.query.exec.ExecPlan
@@ -95,6 +97,38 @@ object FiloDBSinglePartitionFlightProducer extends StrictLogging {
 
   def akkaPortToFlightPort(akkaPort: Int): Int = akkaPort + 5000
 
+  /**
+   * Executor for the Flight server's gRPC callbacks, sized by filodb.flight.server.executor-threads:
+   *  - -1: None, i.e. no executor is set and gRPC uses its process-wide shared default
+   *        (an unbounded cached pool, "grpc-default-executor-N"). This was the behavior before this setting existed.
+   *  - 0: ForkJoinPool with one thread per available processor
+   *  - n > 0: ForkJoinPool with n threads
+   * ForkJoinPool (async mode) keeps a stable set of warm threads with low hand-off latency. It is bounded, so
+   * only non-blocking work may run on it; never pass it to FlightGrpcUtils.createFlightService.
+   */
+  private[flight] def createGrpcCallbackExecutor(allConfig: Config): Option[ExecutorService] = {
+    val configured = allConfig.getInt("filodb.flight.server.executor-threads")
+    logger.info(s"Flight server gRPC callback executor configured with executor-threads=$configured")
+    if (configured < 0) {
+      None
+    } else {
+      val numThreads = if (configured == 0) Runtime.getRuntime.availableProcessors() else configured
+      val threadNum = new AtomicInteger(0)
+      val factory = new ForkJoinPool.ForkJoinWorkerThreadFactory {
+        override def newThread(pool: ForkJoinPool): ForkJoinWorkerThread = {
+          val t = ForkJoinPool.defaultForkJoinWorkerThreadFactory.newThread(pool)
+          t.setName(s"flight-server-exec-${threadNum.incrementAndGet()}")
+          t.setDaemon(true)
+          t
+        }
+      }
+      // scalastyle:off null
+      val ex = new ForkJoinPool(numThreads, factory, null, true)
+      // scalastyle:on null
+      Some(FilodbMetrics.instrumentExecutor(ex, "flight-server-grpc-executor"))
+    }
+  }
+
   def akkaActorToFlightLocation(actor: ActorRef): Location = {
     val host = actor.path.address.host.get
     val port = akkaPortToFlightPort(actor.path.address.port.get)
@@ -110,14 +144,23 @@ object FiloDBSinglePartitionFlightProducer extends StrictLogging {
     }
     val port = akkaPortToFlightPort(allConfig.getInt("akka.remote.netty.tcp.port"))
     val location = Location.forGrpcInsecure(host, port)
-    val executor = Executors.newCachedThreadPool()
+    // Arrow's FlightService runs blocking work on this executor: DoPut/DoExchange read client uploads with
+    // blocking FlightStream.next(), and Handshake busy-waits on client messages. It needs an unbounded pool so
+    // that long uploads/handshakes can never starve anything else, hence it is separate from grpcExecutor.
+    // (Our producers don't implement DoPut/DoExchange and use a no-op auth handler, so today these return at once.)
+    val flightServiceExecutor = Executors.newCachedThreadPool()
     @nowarn
     val svc: BindableService = FlightGrpcUtils.createFlightService(FlightAllocator.serverAllocator,
       new FiloDBSinglePartitionFlightProducer(memStore, FlightAllocator.serverAllocator, location, allConfig),
       ServerAuthHandler.NO_OP,
-      executor)
+      flightServiceExecutor)
 
-    val server1 = NettyServerBuilder.forPort(port)
+    // gRPC callbacks only, which never block: request parsing, getStream (ticket deserialization and query setup
+    // before execution hops onto the query scheduler), the trivial listActions/listFlights/getFlightInfo, and
+    // onReady/onCancel handlers. Without .executor(...), gRPC uses its process-wide shared cached thread pool,
+    // which spawns new threads during bursts.
+    val server0 = NettyServerBuilder.forPort(port)
+    val server1 = createGrpcCallbackExecutor(allConfig).fold(server0)(server0.executor)
     val server2 = if (compressionEnabled) {
       server1.intercept(ZstdServerInterceptor)
         .compressorRegistry(ZstdCodecs.compressorRegistry)

@@ -54,6 +54,7 @@ class FlightClientManager(allocator: BufferAllocator) extends StrictLogging {
                                       TimeUnit.MILLISECONDS)
   private val healthCheckTimeoutMs = flightClientConfig.getDuration("health-check-timeout").toMillis
   private val maxInboundMessageSize = Math.toIntExact(flightClientConfig.getBytes("max-inbound-message-size"))
+  private val directExecutor = flightClientConfig.getBoolean("direct-executor")
 
   // Client storage and metadata
   private val clientMap = new ConcurrentHashMap[String, FlightClientEntry]()
@@ -156,9 +157,16 @@ class FlightClientManager(allocator: BufferAllocator) extends StrictLogging {
   private def createNewClientEntry(location: Location): FlightClientEntry = {
     try {
 
-      val channel1 = NettyChannelBuilder.forAddress(location.getUri.getHost, location.getUri.getPort)
+      val channel0 = NettyChannelBuilder.forAddress(location.getUri.getHost, location.getUri.getPort)
         .usePlaintext()
         .maxInboundMessageSize(maxInboundMessageSize)
+      // With directExecutor, gRPC delivers each response message to FlightStream's observer on the Netty event
+      // loop instead of handing it off to gRPC's shared cached thread pool, removing one thread hop per message.
+      // The observer only parses the message and does a bounded copy into an ArrowBuf before enqueueing it.
+      // Not safe with compression: gRPC decompresses lazily as the message is read, so decompression would
+      // run on the event loop and stall other channels sharing it. Hence it is only used when compression is off.
+      val useDirectExecutor = directExecutor && !compressionEnabled
+      val channel1 = if (useDirectExecutor) channel0.directExecutor() else channel0
       val channel2 = if (compressionEnabled) {
         channel1.intercept(ZstdClientInterceptor)
           .compressorRegistry(ZstdCodecs.compressorRegistry)
@@ -175,7 +183,7 @@ class FlightClientManager(allocator: BufferAllocator) extends StrictLogging {
         lastHealthCheck = new AtomicLong(0)
       )
       logger.info(s"Successfully created FlightClient for $location with compression = $compressionEnabled, " +
-        s"maxInboundMessageSize = $maxInboundMessageSize")
+        s"maxInboundMessageSize = $maxInboundMessageSize, directExecutor = $useDirectExecutor")
       entry
     } catch {
       case ex: Exception =>

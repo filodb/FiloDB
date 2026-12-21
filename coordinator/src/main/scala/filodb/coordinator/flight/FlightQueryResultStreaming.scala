@@ -111,6 +111,9 @@ trait FlightQueryResultStreaming extends StrictLogging {
   private val execPlanLatency = FilodbMetrics.timeHistogram("queryactor-execplan-latency",
     TimeUnit.NANOSECONDS, Map.empty)
   private val numRejectedPlans = FilodbMetrics.counter("circuit-breaker-num-rejected-plans", Map.empty)
+  // Time from receiving the request (on the gRPC executor) until execution starts on the query scheduler
+  private val scheduleLatency = FilodbMetrics.timeHistogram("flight-server-schedule-latency",
+    TimeUnit.NANOSECONDS, Map.empty)
 
   private val perReqAllocatorLimit = sysConfig.getBytes("filodb.flight.server.per-request-allocator-limit")
 
@@ -162,7 +165,10 @@ trait FlightQueryResultStreaming extends StrictLogging {
         catchMultipleLockSetErrors = true)
       querySpan.mark("query-actor-received-execute-start")
 
-      val execTask = executePlan(q, querySession).flatMap { res =>
+      val execTask = Task.defer {
+        scheduleLatency.record(System.nanoTime() - startTime)
+        executePlan(q, querySession)
+      }.flatMap { res =>
         logger.debug(s"Query execution pipeline constructed by Flight producer for queryPlanId=${q.planId}")
         FiloSchedulers.assertThreadName(FiloSchedulers.QuerySchedName)
         streamResults(res, flightAllocator, listener, q, querySpan, backpressure)
