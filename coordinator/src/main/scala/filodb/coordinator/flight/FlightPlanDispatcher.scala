@@ -168,10 +168,17 @@ case class FlightPlanDispatcher(location: Location,
     // is handed back to the query scheduler explicitly so that downstream plan processing never lands on, or
     // spawns, additional virtual threads.
     }.executeOn(QueryScheduler.flightIoScheduler).asyncBoundary(QueryScheduler.queryScheduler)
-      .map { resp =>
-        timings.record(resp)
-        resp
-      }
+      // Record on every outcome: TIMED_OUT is rethrown above as QueryTimeoutException and must still be counted,
+      // otherwise the slowest requests drop out of the latency distribution.
+      .redeemWith(
+        ex => {
+          timings.record(PlanDispatcher.outcomeOf(ex))
+          Task.raiseError(ex)
+        },
+        resp => {
+          timings.record(PlanDispatcher.outcomeOf(resp))
+          Task.now(resp)
+        })
   }
 
   def dispatchStreaming(plan: ExecPlanWithClientParams, source: ChunkSource)
@@ -217,9 +224,11 @@ object FlightPlanDispatcher {
       streamEndNs = 0L
     }
 
-    def record(resp: QueryResponse): Unit = {
+    // Phases whose timestamps were never set (e.g. a request that timed out before its first message) are
+    // skipped, so partial timelines are still recorded correctly.
+    def record(outcome: String): Unit = {
       val now = System.nanoTime()
-      PlanDispatcher.recordDispatchLatency("flight", resp, now - dispatchStartNs)
+      PlanDispatcher.recordDispatchLatency("flight", outcome, now - dispatchStartNs)
       if (ioStartNs != 0L) phaseLatency.record(ioStartNs - dispatchStartNs, PhaseIoSchedule)
       if (firstMessageNs != 0L) {
         phaseLatency.record(firstMessageNs - ioStartNs, PhaseFirstMessage)

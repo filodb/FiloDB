@@ -91,10 +91,30 @@ case class ActorPlanDispatcher(target: ActorRef, clusterName: String) extends Pl
               }
           }
 
-        Task.fromFuture(fut).map(PlanDispatcher.recordDispatchLatency("actor", _, System.nanoTime() - dispatchStartNs))
+        recordingLatency(Task.fromFuture(fut), dispatchStartNs)
       }
     }
   }
+
+  /**
+   * Records plan-dispatch-latency on every outcome so failures and timeouts stay in the distribution.
+   * A swallowed AskTimeout surfaces as emptyPartialResult, which outcomeOf tags as "partial".
+   */
+  private def recordingLatency(task: Task[QueryResponse], dispatchStartNs: Long): Task[QueryResponse] =
+    task.redeemWith(
+      ex => {
+        val outcome = ex match {
+          case _: AskTimeoutException => PlanDispatcher.OutcomeTimeout
+          case other                  => PlanDispatcher.outcomeOf(other)
+        }
+        PlanDispatcher.recordDispatchLatency("actor", outcome, System.nanoTime() - dispatchStartNs)
+        Task.raiseError(ex)
+      },
+      resp => {
+        PlanDispatcher.recordDispatchLatency("actor", PlanDispatcher.outcomeOf(resp),
+          System.nanoTime() - dispatchStartNs)
+        Task.now(resp)
+      })
 
   def dispatchStreaming(plan: ExecPlanWithClientParams, source: ChunkSource)
                        (implicit sched: Scheduler): Observable[StreamQueryResponse] = {

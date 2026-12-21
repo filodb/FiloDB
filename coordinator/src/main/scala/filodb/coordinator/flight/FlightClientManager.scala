@@ -161,9 +161,12 @@ class FlightClientManager(allocator: BufferAllocator) extends StrictLogging {
         .usePlaintext()
         .maxInboundMessageSize(maxInboundMessageSize)
       // With directExecutor, gRPC delivers each response message to FlightStream's observer on the Netty event
-      // loop instead of handing it off to gRPC's shared cached thread pool. The observer only parses the
-      // message into an ArrowBuf and enqueues it (never blocks), so this removes one thread hop per message.
-      val channel1 = if (directExecutor) channel0.directExecutor() else channel0
+      // loop instead of handing it off to gRPC's shared cached thread pool, removing one thread hop per message.
+      // The observer only parses the message and does a bounded copy into an ArrowBuf before enqueueing it.
+      // Not safe with compression: gRPC decompresses lazily as the message is read, so decompression would
+      // run on the event loop and stall other channels sharing it. Hence it is only used when compression is off.
+      val useDirectExecutor = directExecutor && !compressionEnabled
+      val channel1 = if (useDirectExecutor) channel0.directExecutor() else channel0
       val channel2 = if (compressionEnabled) {
         channel1.intercept(ZstdClientInterceptor)
           .compressorRegistry(ZstdCodecs.compressorRegistry)
@@ -180,7 +183,7 @@ class FlightClientManager(allocator: BufferAllocator) extends StrictLogging {
         lastHealthCheck = new AtomicLong(0)
       )
       logger.info(s"Successfully created FlightClient for $location with compression = $compressionEnabled, " +
-        s"maxInboundMessageSize = $maxInboundMessageSize, directExecutor = $directExecutor")
+        s"maxInboundMessageSize = $maxInboundMessageSize, directExecutor = $useDirectExecutor")
       entry
     } catch {
       case ex: Exception =>
