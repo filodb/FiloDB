@@ -62,6 +62,7 @@ class DSIndexJob(dsSettings: DownsamplerSettings,
 
   def updateDSPartKeyIndex(shard: Int, fromHour: Long, toHourExcl: Long, fullIndexMigration: Boolean): Unit = {
     sparkTasksStarted.increment()
+    sparkTasksFailed.increment(0) // register the failure counter so it is published as 0 for healthy jobs
     val rawDataSource = rawCassandraColStore
     @volatile var count = 0
     try {
