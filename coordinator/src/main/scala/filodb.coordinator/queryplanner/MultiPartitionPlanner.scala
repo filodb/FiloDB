@@ -739,11 +739,11 @@ class MultiPartitionPlanner(val partitionLocationProvider: PartitionLocationProv
       case num: ScalarFixedDoublePlan => StaticFuncArgs(num.scalar, num.timeStepParams)
       case s: ScalarVaryingDoublePlan => ExecPlanFuncArgs(
         materializeForScalarVaryingAssignment(s, assignment, queryContext, timeRangeOverride),
-        RangeParams(s.startMs, s.stepMs, s.endMs))
+        RangeParams(s.startMs / 1000, s.stepMs / 1000, s.endMs / 1000))
       case t: ScalarTimeBasedPlan => TimeFuncArgs(t.rangeParams)
       case s: ScalarBinaryOperation => ExecPlanFuncArgs(
         materializeForScalarBinaryOpAssignment(s, assignment, queryContext, timeRangeOverride),
-        RangeParams(s.startMs, s.stepMs, s.endMs))
+        RangeParams(s.startMs / 1000, s.stepMs / 1000, s.endMs / 1000))
     }
   }
 

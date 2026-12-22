@@ -124,4 +124,26 @@ class RangeVectorSpec  extends AnyFunSpec with Matchers {
     val rv = new TestRv
     assert(rv.estimateNumRows() == 123)
   }
+
+  // An Int step counter wraps negative before reaching (end - start) when that exceeds Int.MaxValue,
+  // so these cursors never terminated. take() bounds the assertions should that regress.
+  it("should terminate ScalarFixedDouble rows() when the range exceeds Int.MaxValue") {
+    val stepSecs = 1000000000L
+    val sfd = ScalarFixedDouble(RangeParams(0, stepSecs, 5 * stepSecs), Double.NaN)
+    val ts = sfd.rows().take(100).map(_.getLong(0)).toList
+    ts.size shouldEqual 6
+    ts shouldEqual (0L to 5 * stepSecs by stepSecs).map(_ * 1000).toList
+  }
+
+  it("should terminate RepeatValueVector rows() when the range exceeds Int.MaxValue millis") {
+    // 30 days at a 1h step: endMs - startMs = 2,592,000,000 > Int.MaxValue
+    val stepMs = 3600000L
+    val startMs = now - 30L * 86400000L
+    val endMs = startMs + 30L * 86400000L
+    val rv = RepeatValueVector(new TuplesRangeVector(Seq((now, 1d))), startMs, stepMs, endMs)
+    val expected = (startMs to endMs by stepMs).toList
+    val ts = rv.rows().take(expected.size + 1).map(_.getLong(0)).toList
+    ts.size shouldEqual expected.size
+    ts shouldEqual expected
+  }
 }
