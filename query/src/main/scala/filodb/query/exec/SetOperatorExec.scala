@@ -113,12 +113,12 @@ final case class SetOperatorExec(queryContext: QueryContext,
     lazy val recSchema = SerializedRangeVector.toSchema(rhsSchema.columns, rhsSchema.brSchemas)
     lazy val execPlanName = queryWithPlanName(queryContext)
     val mappedRhsRvs = rhsRvs.map {
-      case srv: SerializedRangeVector  => srv
+      case srv: SerializableRangeVector  => srv
       case rv: RangeVector               => SerializedRangeVector.apply(rv, builder,
                                             recSchema, execPlanName, querySession.queryStats)
     }
 
-    val result = new mutable.HashMap[Map[Utf8Str, Utf8Str], ArrayBuffer[RangeVector]]()
+    val result = new mutable.HashMap[Map[Utf8Str, Utf8Str], JoinKeyGroup]()
     val rhsMap = new mutable.HashMap[Map[Utf8Str, Utf8Str], RangeVector]()
 
     val period = lhsRvs.headOption.flatMap(_.outputRange)
@@ -131,69 +131,59 @@ final case class SetOperatorExec(queryContext: QueryContext,
       if (!isEmpty(rv, rhsSchema)) {
         // When spread changes, we need to account for multiple Range Vectors with same key coming from different shards
         // Each of these range vectors would contain data for different time ranges
-        if (rhsMap.contains(jk)) {
-          val resVal = rhsMap(jk)
-          if (resVal.key.labelValues == rv.key.labelValues) {
-            rhsMap.put(jk, StitchRvsExec.stitch(rv, resVal, outputRvRange) )
-          } else {
-            // TODO: Is it ok to overwrite the rhs of multiple RVs match the joinKey
-            //  Consider the case where two Range vectors match the join key and one of them has a non NaN value while
-            //  while other one has a NaN value for a given time step and the one with a non NaN value is the final RV
-            //  in the map. When we run this logic
-            //    val res = if (rhsRow.getDouble(1).isNaN) Double.NaN else lhsRow.getDouble(1) the rhs is not NaN and
-            //  assuming LHS is non NaN too, we will have a result for that given timestep but one of trhe matching RHS
-            //  timeseries for that time is NaN. Test this case with prometheus and revisit
-            rhsMap.put(jk, rv)
-          }
-        } else rhsMap.put(jk, rv)
+        rhsMap.get(jk) match {
+          case Some(resVal) =>
+            if (resVal.key.labelValues == rv.key.labelValues) {
+              rhsMap.put(jk, StitchRvsExec.stitch(rv, resVal, outputRvRange) )
+            } else {
+              // TODO: Is it ok to overwrite the rhs of multiple RVs match the joinKey
+              //  Consider the case where two Range vectors match the join key and one of them has a non NaN value while
+              //  while other one has a NaN value for a given time step and the one with a non NaN value is the final RV
+              //  in the map. When we run this logic
+              //    val res = if (rhsRow.getDouble(1).isNaN) Double.NaN else lhsRow.getDouble(1) the rhs is not NaN and
+              //  assuming LHS is non NaN too, we will have a result for that given timestep but one of trhe matching
+              //  RHS timeseries for that time is NaN. Test this case with prometheus and revisit
+              rhsMap.put(jk, rv)
+            }
+          case None => rhsMap.put(jk, rv)
+        }
       }
     }
 
     lhsRvs.foreach { lhs =>
       val jk = joinKeys(lhs.key)
       // Add range vectors from lhs which are present in lhs and rhs both or when jk is empty
-      if (rhsMap.contains(jk)) {
-        var index = -1
-        val lhsStitched = if (result.contains(jk)) {
-          val resVal = result(jk)
-          // If LHS keys exist in result, stitch if it is a duplicate
-          // While this may look like a nested loop scanning a lot of elements, in practice, this ArrayBuffer will only
-          // have size > 1 when there is a change of spread and the same timeseries comes from two different shards
-          index = resVal.indexWhere(r => r.key.labelValues == lhs.key.labelValues)
-          if (index >= 0) {
-             StitchRvsExec.stitch(lhs, resVal(index), outputRvRange)
-          } else {
-            lhs
-          }
-        } else lhs
-        val lhsRows = lhsStitched.rows()
-        val rhsRows = rhsMap(jk).rows()
-
-        val rows: RangeVectorCursor = new RangeVectorCursor {
-          val cur = new TransientRow()
-          override def hasNext: Boolean = lhsRows.hasNext && rhsRows.hasNext
-          override def next(): RowReader = {
-            val lhsRow = lhsRows.next()
-            val rhsRow = rhsRows.next()
-            // LHS row should not be added to result if corresponding RHS row does not exist
-            val res = if (java.lang.Double.isNaN(rhsRow.getDouble(1))) Double.NaN else lhsRow.getDouble(1)
-            cur.setValues(lhsRow.getLong(0), res)
-            cur
-          }
-          override def close(): Unit = {
-            lhsRows.close()
-            rhsRows.close()
-          }
+      rhsMap.get(jk).foreach { rhs =>
+        // If the same LHS series is already in the result, stitch it with this one: this happens when spread
+        // changes and the same time series comes from two different shards
+        result.getOrElseUpdate(jk, new JoinKeyGroup).upsert(lhs) { existing =>
+          val lhsStitched = existing.map(StitchRvsExec.stitch(lhs, _, outputRvRange)).getOrElse(lhs)
+          IteratorBackedRangeVector(lhs.key, andRows(lhsStitched.rows(), rhs.rows()), period)
         }
-        val arrayBuffer = result.getOrElse(jk, ArrayBuffer())
-        val resRv = IteratorBackedRangeVector(lhs.key, rows, period)
-        if (index >= 0) arrayBuffer.update(index, resRv) else arrayBuffer.append(resRv)
-        result.put(jk, arrayBuffer)
       }
     }
-    result.valuesIterator.map(_.iterator).flatten
+    result.valuesIterator.flatMap(_.rangeVectors)
   }
   // scalastyle:on method.length
+
+  // LHS row should not be added to result if corresponding RHS row does not exist
+  private def andRows(lhsRows: RangeVectorCursor, rhsRows: RangeVectorCursor): RangeVectorCursor = {
+    new RangeVectorCursor {
+      val cur = new TransientRow()
+      override def hasNext: Boolean = lhsRows.hasNext && rhsRows.hasNext
+      override def next(): RowReader = {
+        val lhsRow = lhsRows.next()
+        val rhsRow = rhsRows.next()
+        val res = if (java.lang.Double.isNaN(rhsRow.getDouble(1))) Double.NaN else lhsRow.getDouble(1)
+        cur.setValues(lhsRow.getLong(0), res)
+        cur
+      }
+      override def close(): Unit = {
+        lhsRows.close()
+        rhsRows.close()
+      }
+    }
+  }
 
 
   //scalastyle:off method.length
@@ -215,18 +205,6 @@ final case class SetOperatorExec(queryContext: QueryContext,
 
     // Create a Map of join key as key and value is a two tuple where _1 is all LHS Rvs for the join key and _2
     // are all RHS Rvs for that same join key
-    val lRvs = lhsResult.foldLeft(Map.empty[Map[Utf8Str, Utf8Str], (Seq[RangeVector], Seq[RangeVector])]) {
-      case (acc, (jk, rvs)) => acc + (jk -> ((rvs.toSeq, Seq.empty[RangeVector])))
-    }
-
-    val joinedRvs = rhsResult.foldLeft(lRvs) {
-      case (acc, (jk, rvs))  =>
-        val newVal = acc.get(jk).map {
-            // RHS will be Nil
-          case (lhs, rhs) => (lhs, rvs.toSeq)
-        }.getOrElse((Nil, rvs.toSeq))
-        acc + (jk -> newVal)
-    }
 
     case class OrSetOpIteratorWrapper(lhs: Seq[RangeVector], rhs: Seq[RangeVector]) {
       // Has a side effect where LHS are consumed first and a bit is set to indicate the time instant where there
@@ -298,45 +276,47 @@ final case class SetOperatorExec(queryContext: QueryContext,
           IteratorBackedRangeVector(x.key, rowsCursor, x.outputRange)
         })
 
-        val lhsRvMap = lhsRvs.foldLeft(Map.empty[Map[Utf8Str, Utf8Str], List[RangeVector]]) {
-          case (acc, rv) =>
-            val key = rv.key.labelValues
-            val groupedRvs = acc.get(key).map(rv :: _).getOrElse(List(rv))
-            acc + (key -> groupedRvs)
+        // Labels of each range vector are decoded once
+        val mergedGroupedRvs = new mutable.LinkedHashMap[Map[Utf8Str, Utf8Str], List[RangeVector]]()
+        lhsRvs.foreach { rv =>
+          val key = rv.key.labelValues
+          mergedGroupedRvs.put(key, rv :: mergedGroupedRvs.getOrElse(key, Nil))
         }
 
         // Dedupe the LHS and RHS rvs by keys, if same key is found for multiple RVs, stitch them
         // For e.g sum(foo{}) OR sum(bar{}), both have empty RV Key, we want them to return one RV
         // instead of two both with empty RV Keys
-        val mergedGroupedRvs = rhsRvs.foldLeft(lhsRvMap){
-          case (acc, rv)  =>
+        val unmatchedRhsRvs = new ArrayBuffer[RangeVector]()
+        rhsRvs.foreach { rv =>
           val key = rv.key.labelValues
-          acc.get(key) match {
-            case Some(lhsRvs)   => acc + (key -> (rv :: lhsRvs))
-            case None           => acc
+          mergedGroupedRvs.get(key) match {
+            case Some(lhsRvs)   => mergedGroupedRvs.put(key, rv :: lhsRvs)
+            case None           => unmatchedRhsRvs += rv
           }
         }
 
-        mergedGroupedRvs.map {
+        mergedGroupedRvs.iterator.map {
           case (_, rv :: Nil)   => rv
           case (key, rvs)       => IteratorBackedRangeVector(CustomRangeVectorKey(key),
                                         StitchRvsExec.merge(rvs.reverse.map(_.rows()), outputRvRange),
                                         outputRvRange)
-        }.toSeq ++ rhsRvs.filter(rv => !mergedGroupedRvs.contains(rv.key.labelValues))
+        }.toSeq ++ unmatchedRhsRvs
       }
     }
 
 
-    joinedRvs.values.flatMap {
-      // Case where only lhs rvs are present but no matching Rvs on rhs, just return the lhs
-      case (lhs, Nil)  => lhs
+    lhsResult.iterator.flatMap { case (jk, lhs) =>
+      rhsResult.get(jk) match {
+        // Case where only lhs rvs are present but no matching Rvs on rhs, just return the lhs
+        case None      => lhs.rangeVectors
+        // More involved case where the there will be a value for a time instant for rhs ONLY IF ALL rvs on lhs have
+        // no value defined for that time instant
+        case Some(rhs) => OrSetOpIteratorWrapper(lhs.rangeVectors.toSeq, rhs.rangeVectors.toSeq).joined()
+      }
+    } ++ rhsResult.iterator.collect {
       // Case where only rhs rvs are present but no matching Rvs on lhs, just return the rhs
-      case (Nil, rhs)  => rhs
-      // More involved case where the there will be a value for a time instant for rhs ONLY IF ALL rvs on lhs have no
-      // value defined for that time instant
-      case (lhs, rhs)  =>
-        OrSetOpIteratorWrapper(lhs, rhs).joined()
-    }.iterator
+      case (jk, rhs) if !lhsResult.contains(jk) => rhs.rangeVectors
+    }.flatten
   }
   //scalastyle:on method.length
 
@@ -349,25 +329,11 @@ final case class SetOperatorExec(queryContext: QueryContext,
    * @return Map grouped by the joinKey and the value is a list of range vectors sharing the same join key
    */
   private def groupAndStitchRangeVectors(rangeVectors: List[RangeVector]):
-    mutable.HashMap[Map[Utf8Str, Utf8Str], ArrayBuffer[RangeVector]] = {
-    val results = new mutable.HashMap[Map[Utf8Str, Utf8Str], ArrayBuffer[RangeVector]]()
+    mutable.HashMap[Map[Utf8Str, Utf8Str], JoinKeyGroup] = {
+    val results = new mutable.HashMap[Map[Utf8Str, Utf8Str], JoinKeyGroup]()
     rangeVectors.foreach { rv =>
-      val jk = joinKeys(rv.key)
-      if (results.contains(jk)) {
-        val resVal = results(jk)
-        // While this may look like a nested loop scanning a lot of elements, in practice, this ArrayBuffer will only
-        // have size > 1 when there is a change of spread and the same timeseries comes from two different shards
-        val index = resVal.indexWhere(r => r.key.labelValues == rv.key.labelValues)
-        if (index >= 0) {
-          val stitched = StitchRvsExec.stitch(rv, resVal(index), outputRvRange)
-          resVal.update(index, stitched)
-        } else {
-          results(jk).append(rv)
-        }
-      } else {
-        val list = ArrayBuffer[RangeVector]()
-        list.append(rv)
-        results.put(jk, list)
+      results.getOrElseUpdate(joinKeys(rv.key), new JoinKeyGroup).upsert(rv) { existing =>
+        existing.map(StitchRvsExec.stitch(rv, _, outputRvRange)).getOrElse(rv)
       }
     }
     results
@@ -386,21 +352,62 @@ final case class SetOperatorExec(queryContext: QueryContext,
     }
     // Add range vectors which are not present in rhs
 
-    val result = lhsRvs.foldLeft(
-      mutable.Map.empty[Map[Utf8Str, Utf8Str], mutable.Map[Map[Utf8Str, Utf8Str], RangeVector]]) {
-      case (accumulated, lhs) =>
-        val jk = joinKeys(lhs.key)
-        if (!rhsKeysSet.contains(jk)) {
-          val result = accumulated.getOrElseUpdate(jk, mutable.Map.empty)
-          val stitchedOrNewValue = result.get(lhs.key.labelValues) match {
-            case Some(matched)  => StitchRvsExec.stitch(lhs, matched, outputRvRange)
-            case None           => lhs
-          }
-          result(lhs.key.labelValues) = stitchedOrNewValue
+    val result = new mutable.HashMap[Map[Utf8Str, Utf8Str], JoinKeyGroup]()
+    lhsRvs.foreach { lhs =>
+      val jk = joinKeys(lhs.key)
+      if (!rhsKeysSet.contains(jk)) {
+        result.getOrElseUpdate(jk, new JoinKeyGroup).upsert(lhs) { existing =>
+          existing.map(StitchRvsExec.stitch(lhs, _, outputRvRange)).getOrElse(lhs)
         }
-        accumulated
+      }
     }
-    result.valuesIterator.flatMap( m => m.valuesIterator)
+    result.valuesIterator.flatMap(_.rangeVectors)
   }
 
+}
+
+/**
+ * Range vectors sharing a join key, one per distinct set of labels.
+ *
+ * Range vectors with the same labels are only expected when spread changes and the same time series comes from two
+ * different shards, but many range vectors with different labels share a join key with a coarse on(...) or
+ * ignoring(...). Labels are matched with a hash map rather than by scanning the group, which would be quadratic in
+ * the group size. Most groups hold a single range vector, so the map is only created once a range vector with
+ * different labels joins the group, since decoding all labels of a binary record backed key is expensive.
+ * The map holds the range vectors themselves, in insertion order, to avoid boxing an index per entry.
+ */
+private[exec] final class JoinKeyGroup {
+  // The only range vector in the group, until one with different labels joins it
+  private var single: Option[RangeVector] = None
+  private var byLabels: Option[mutable.LinkedHashMap[Map[Utf8Str, Utf8Str], RangeVector]] = None
+
+  /**
+   * Adds a range vector computed from the range vector already in the group with the same labels as `rv`, if any.
+   * The computed range vector must have the same labels as `rv`.
+   */
+  def upsert(rv: RangeVector)(compute: Option[RangeVector] => RangeVector): Unit = byLabels match {
+    case Some(map) =>
+      val labels = rv.key.labelValues
+      map.update(labels, compute(map.get(labels)))
+    case None => single match {
+      case None => single = Some(compute(None))
+      case Some(existing) =>
+        val labels = rv.key.labelValues
+        val existingLabels = existing.key.labelValues
+        if (labels == existingLabels) {
+          single = Some(compute(single))
+        } else {
+          val map = new mutable.LinkedHashMap[Map[Utf8Str, Utf8Str], RangeVector]()
+          map.put(existingLabels, existing)
+          map.put(labels, compute(None))
+          byLabels = Some(map)
+          single = None
+        }
+    }
+  }
+
+  def rangeVectors: Iterator[RangeVector] = byLabels match {
+    case Some(map) => map.valuesIterator
+    case None      => single.iterator
+  }
 }
