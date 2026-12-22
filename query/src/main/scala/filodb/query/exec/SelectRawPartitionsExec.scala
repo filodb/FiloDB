@@ -10,7 +10,6 @@ import filodb.core.metadata.{Column, Schema, Schemas}
 import filodb.core.query.{QueryContext, QuerySession, ResultSchema}
 import filodb.core.store._
 import filodb.query.AggregationOperator.HistogramAvg
-import filodb.query.InstantFunctionId
 import filodb.query.Query
 import filodb.query.Query.qLogger
 import filodb.query.exec.rangefn.RangeFunction
@@ -91,22 +90,26 @@ object SelectRawPartitionsExec extends {
   }
 
   /**
-   * True if a histogram bucket is extracted from the raw samples before the periodic samples mapper runs.
-   * This is what the `_bucket_` selector does. The samples are plain doubles from then on.
+   * True if the samples that reach the first periodic samples mapper are still a histogram with max and min.
+   * Each transformer before that mapper gives the schema of its output, so this works for any transformer.
+   * For example, the `_bucket_` selector turns each histogram sample into a double before the range function.
    */
-  def bucketExtractedBeforePeriodicSamples(transformers: Seq[RangeVectorTransformer]): Boolean =
-    transformers.takeWhile(!_.isInstanceOf[PeriodicSamplesMapper]).exists {
-      case f: InstantVectorFunctionMapper => f.function == InstantFunctionId.HistogramBucket
-      case _                              => false
-    }
+  def histMaxMinReachesRangeFunction(schema: Schema,
+                                     colIDs: Seq[Types.ColumnId],
+                                     transformers: Seq[RangeVectorTransformer]): Boolean = {
+    val rawSchema = ResultSchema(schema.infosFromIDs(colIDs), 1, colIDs = colIDs)
+    transformers.takeWhile(!_.isInstanceOf[PeriodicSamplesMapper])
+      .foldLeft(rawSchema)((s, t) => t.schema(s))
+      .isHistMaxMin
+  }
 
   // Replacing range functions for otel max-min histograms.
-  // The max-min range functions need the whole histogram, so keep the range function if a bucket was already
-  // extracted from the raw samples. The max and min values are not part of the output in that case.
+  // The max-min range functions need the whole histogram with its max and min, so the range function is kept
+  // if the samples are no longer such a histogram when they reach it (for example after `_bucket_`).
   def newXFormersForHistMaxMin(schema: Schema,
                                colIDs: Seq[Types.ColumnId],
                                transformers: Seq[RangeVectorTransformer]): Seq[RangeVectorTransformer] = {
-    if (histMaxMinColumns(schema, colIDs) && !bucketExtractedBeforePeriodicSamples(transformers)) {
+    if (histMaxMinReachesRangeFunction(schema, colIDs, transformers)) {
       // Histogram with max and min column present.  Check for range functions and change if needed
       val origFunc = findFirstRangeFunction(transformers)
       val newFunc = RangeFunction.histMaxMinRangeFunction(origFunc)

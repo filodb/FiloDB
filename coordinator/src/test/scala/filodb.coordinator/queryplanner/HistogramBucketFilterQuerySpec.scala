@@ -173,6 +173,14 @@ class HistogramBucketFilterQuerySpec extends AnyFunSpec with Matchers with Scala
           assertSame(result,
                      query(s"""histogram_bucket(34, increase($deltaMetric{_ws_="demo",_ns_="testapp"}[1m]))"""))
         }
+
+        it("should compute sum_over_time of the delta bucket") {
+          // window [t-1m, t] has 7 samples, each with delta of 2
+          val result = query(s"sum_over_time($selector[1m])")
+          assertValues(result, 14.0)
+          assertSame(result,
+                     query(s"""histogram_bucket(34, sum_over_time($deltaMetric{_ws_="demo",_ns_="testapp"}[1m]))"""))
+        }
       }
 
       describe(s"$family: $filterType on cumulative histogram") {
@@ -198,18 +206,38 @@ class HistogramBucketFilterQuerySpec extends AnyFunSpec with Matchers with Scala
           assertSame(result,
                      query(s"""histogram_bucket(34, increase($cumulMetric{_ws_="demo",_ns_="testapp"}[1m]))"""))
         }
+
+        it("should compute sum_over_time of the cumulative bucket") {
+          val result = query(s"sum_over_time($selector[1m])")
+          result.size shouldEqual numSteps
+          assertSame(result,
+                     query(s"""histogram_bucket(34, sum_over_time($cumulMetric{_ws_="demo",_ns_="testapp"}[1m]))"""))
+        }
       }
     }
   }
 
-  // The +Inf bucket is the total observation count of a cumulative histogram
-  describe("_bucket_=\"+Inf\" on otel cumulative histogram") {
-    val selector = """otel_cumul_latency{_ws_="demo",_ns_="testapp",_bucket_="+Inf"}"""
+  // The +Inf bucket holds the total observation count. Each sample adds 3 observations.
+  // (metric, expected rate over 1m, expected increase over 1m)
+  private val infBucketCases = Seq(
+    ("otel_cumul_latency", 0.3, 18.0),       // counter grows by 3 every 10s
+    ("otel_delta_latency", 21.0 / 60, 21.0)  // 7 samples in [t-1m, t], each with delta of 3
+  )
 
-    it("should compute rate and increase of the total count") {
-      // +Inf bucket grows by 3 every 10s
-      assertValues(query(s"rate($selector[1m])"), 0.3)
-      assertValues(query(s"increase($selector[1m])"), 18.0)
+  infBucketCases.foreach { case (metric, expectedRate, expectedIncrease) =>
+    describe(s"""_bucket_="+Inf" on $metric""") {
+      val selector = s"""$metric{_ws_="demo",_ns_="testapp",_bucket_="+Inf"}"""
+      val plain = s"""$metric{_ws_="demo",_ns_="testapp"}"""
+
+      it("should compute rate and increase of the total count") {
+        val rate = query(s"rate($selector[1m])")
+        assertValues(rate, expectedRate)
+        assertSame(rate, query(s"histogram_bucket(+Inf, rate($plain[1m]))"))
+
+        val increase = query(s"increase($selector[1m])")
+        assertValues(increase, expectedIncrease)
+        assertSame(increase, query(s"histogram_bucket(+Inf, increase($plain[1m]))"))
+      }
     }
   }
 }
