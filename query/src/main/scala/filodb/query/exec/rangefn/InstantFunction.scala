@@ -446,9 +446,12 @@ final case class HistogramBucketImpl() extends HistToDoubleIFunction {
     require(scalarParams.length == 1, "Bucket/le required for histogram bucket")
     val bucket = scalarParams(0)
     if (bucket == Double.PositiveInfinity) {
-      // Just get the top bucket if bucket scheme has +Inf at top, or return NaN
-      if (value.bucketTop(value.numBuckets - 1) == Double.PositiveInfinity) value.topBucketValue
-      else throw new IllegalArgumentException(s"+Inf bucket not in the last position!")
+      // Just get the top bucket if bucket scheme has +Inf at top, or return NaN.
+      // Empty histograms (e.g. rate/increase over a window with < 2 samples or a bucket scheme change) have no
+      // buckets, so there is no +Inf bucket to return.
+      if (value.numBuckets > 0 && value.bucketTop(value.numBuckets - 1) == Double.PositiveInfinity) {
+        value.topBucketValue
+      } else Double.NaN
     } else {
       cforRange { 0 until value.numBuckets } { b =>
         // This comparison does not work for +Inf

@@ -411,6 +411,23 @@ class InstantFunctionSpec extends RawDataWindowingSpec with ScalaFutures {
                                  InstantFunctionId.HistogramBucket, Seq(9.0), histSchema)
   }
 
+  it("histogram_bucket(+Inf) should return NaN instead of failing for empty histograms") {
+    // rate/increase over a histogram returns an empty histogram when the window has < 2 samples or the bucket
+    // scheme changes; extracting +Inf from it used to throw "+Inf bucket not in the last position!"
+    val bucketImpl = HistogramBucketImpl()
+    bucketImpl(bv.HistogramWithBuckets.empty, Seq(Double.PositiveInfinity)).isNaN shouldEqual true
+    bucketImpl(bv.HistogramWithBuckets.empty, Seq(16.0)).isNaN shouldEqual true
+  }
+
+  it("histogram_bucket(+Inf) should return NaN when the top bucket is not +Inf") {
+    val finiteTopBuckets = bv.CustomBuckets(Array(1.0, 2.0, 4.0))
+    val hist = bv.LongHistogram(finiteTopBuckets, Array(1L, 3L, 5L))
+    val bucketImpl = HistogramBucketImpl()
+    bucketImpl(hist, Seq(Double.PositiveInfinity)).isNaN shouldEqual true
+    // finite buckets still resolve as before
+    bucketImpl(hist, Seq(4.0)) shouldEqual 5.0
+  }
+
    it("should preserve temporality of histogram column when applying hist to double functions") {
     import filodb.core.metadata.Column.ColumnType
     val tsCol = ColumnInfo("timestamp", ColumnType.TimestampColumn)
