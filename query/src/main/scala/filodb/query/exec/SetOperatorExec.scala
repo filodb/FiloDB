@@ -113,7 +113,7 @@ final case class SetOperatorExec(queryContext: QueryContext,
     lazy val recSchema = SerializedRangeVector.toSchema(rhsSchema.columns, rhsSchema.brSchemas)
     lazy val execPlanName = queryWithPlanName(queryContext)
     val mappedRhsRvs = rhsRvs.map {
-      case srv: SerializedRangeVector  => srv
+      case srv: SerializableRangeVector  => srv
       case rv: RangeVector               => SerializedRangeVector.apply(rv, builder,
                                             recSchema, execPlanName, querySession.queryStats)
     }
