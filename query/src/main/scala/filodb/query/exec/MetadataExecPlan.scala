@@ -228,21 +228,24 @@ final case class LabelNamesDistConcatExec(queryContext: QueryContext,
                                  querySession: QuerySession): Observable[RangeVector] = ???
 
   /**
-   * Union of the label names of all children, without duplicates and in sorted order.
+   * Merge the label names of ALL children into one list, without duplicates.
    *
    * Children are shards, partitions or clusters and can hold different label names, so the result
    * must not depend on which child answers first. Empty children add nothing. If no child returns
-   * a label name, no range vector is returned.
+   * a label name, no range vector is returned. The order of the label names is not defined.
    */
   override final def compose(childResponses: Observable[(QueryResult, Int)],
                         firstSchema: Task[ResultSchema],
                         querySession: QuerySession): Observable[RangeVector] = {
     qLogger.debug(s"NonLeafMetadataExecPlan: Merging label names of all children")
+    // Step 1: wait for the answers of all children and put every label name in one set.
+    // The set removes duplicates, because many children share label names such as _ws_ and _ns_.
     val labelsTask = childResponses.map(_._1.result).toListL.map { results =>
       val labels = mutable.HashSet.empty[String]
       results.foreach(_.foreach(rv => rv.rows().foreach(row => labels += row.getString(0))))
-      labels.toSeq.sorted
+      labels.toSeq
     }
+    // Step 2: return one range vector with the merged label names. If there are none, return nothing.
     Observable.fromTask(labelsTask).filter(_.nonEmpty).map { labels =>
       IteratorBackedRangeVector(new CustomRangeVectorKey(Map.empty),
                                 NoCloseCursor(StringArrayRowReader(labels)), None)

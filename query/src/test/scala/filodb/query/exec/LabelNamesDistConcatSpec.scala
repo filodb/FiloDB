@@ -113,7 +113,7 @@ class LabelNamesDistConcatSpec extends AnyFunSpec with Matchers with ScalaFuture
     result shouldEqual Set("a", "b", "c")
   }
 
-  it("should not repeat a label name that several children share, and return the names sorted") {
+  it("should not repeat a label name that several children share") {
     val plan = LabelNamesDistConcatExec(QueryContext(), dispatcher, Seq(
       child(Seq("_ws_", "c", "a"), 100),
       child(Seq("b", "_ws_"), 0),
@@ -128,7 +128,8 @@ class LabelNamesDistConcatSpec extends AnyFunSpec with Matchers with ScalaFuture
           }.toList
         }
     }
-    names shouldEqual Seq("_ns_", "_ws_", "a", "b", "c")
+    // The order of the names is not defined, so sort before the comparison. A repeated name would fail it.
+    names.sorted shouldEqual Seq("_ns_", "_ws_", "a", "b", "c")
   }
 
   it("should return no range vector when no child has label names") {
