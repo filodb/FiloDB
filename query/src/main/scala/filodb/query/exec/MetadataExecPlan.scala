@@ -240,11 +240,10 @@ final case class LabelNamesDistConcatExec(queryContext: QueryContext,
     qLogger.debug(s"NonLeafMetadataExecPlan: Merging label names of all children")
     // Step 1: wait for the answers of all children and put every label name in one set.
     // The set removes duplicates, because many children share label names such as _ws_ and _ns_.
-    val labelsTask = childResponses.map(_._1.result).toListL.map { results =>
-      val labels = mutable.HashSet.empty[String]
-      results.foreach(_.foreach(rv => rv.rows().foreach(row => labels += row.getString(0))))
-      labels.toSeq
-    }
+    val labelsTask = childResponses.map(_._1.result).foldLeftL(mutable.HashSet.empty[String]) { (labels, results) =>
+      results.foreach(rv => rv.rows().foreach(row => labels += row.getString(0)))
+      labels
+    }.map(_.toSeq)
     // Step 2: return one range vector with the merged label names. If there are none, return nothing.
     Observable.fromTask(labelsTask).filter(_.nonEmpty).map { labels =>
       IteratorBackedRangeVector(new CustomRangeVectorKey(Map.empty),
