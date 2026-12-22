@@ -4204,5 +4204,30 @@ class PlannerHierarchySpec extends AnyFunSpec with Matchers with PlanValidationS
     }
   }
 
+  it("should plan scalar() over multiple partitions with RangeParams in seconds so an empty result terminates") {
+    import monix.execution.Scheduler.Implicits.global
+    import monix.reactive.Observable
+
+    // A _ns_ regex spanning two partitions puts ScalarFunctionMapper on the root with the full query range.
+    // With millis in RangeParams, the empty-result scalar's rows() never ended for ranges > Int.MaxValue ms.
+    val endS = now / 1000
+    val stepS = 2.hours.toSeconds
+    val startS = endS - 89.days.toSeconds
+    val query = """scalar(foo{_ws_="demo",_ns_=~"remoteNs.*",job="app"})"""
+    val lp = Parser.queryRangeToLogicalPlan(query, TimeStepParams(startS, stepS, endS), Antlr)
+    val execPlan = twoRemoteRootPlanner.materialize(lp,
+      QueryContext(origQueryParams = PromQlQueryParams(query, startS, stepS, endS)))
+
+    val mapper = execPlan.rangeVectorTransformers.collectFirst { case s: ScalarFunctionMapper => s }.get
+    mapper.timeStepParams shouldEqual RangeParams(startS, stepS, endS)
+
+    // No matching series: NaN at every step, and the cursor ends
+    val expected = (startS to endS by stepS).map(_ * 1000).toList
+    val rv = mapper.scalarImpl(Observable.empty).toListL.runSyncUnsafe().head
+    val ts = rv.rows().take(expected.size + 1).map(_.getLong(0)).toList
+    ts.size shouldEqual expected.size
+    ts shouldEqual expected
+  }
+
 }
 

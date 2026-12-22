@@ -8,6 +8,7 @@ import filodb.coordinator.ShardMapper
 import filodb.core.MetricsTestData
 import filodb.core.metadata.Schemas
 import filodb.core.query.{ColumnFilter, Filter, PromQlQueryParams, QueryConfig, QueryContext, RangeParams}
+import filodb.prometheus.ast.TimeStepParams
 import filodb.prometheus.parse.Parser
 import filodb.query._
 import filodb.query.ScalarFunctionId.Time
@@ -543,5 +544,16 @@ class ScalarQueriesSpec extends AnyFunSpec with Matchers {
         |---E~MultiSchemaPartitionsExec(dataset=timeseries, shard=21, chunkMethod=TimeRangeChunkScan(700000,1000000), filters=List(ColumnFilter(job,Equals(app)), ColumnFilter(__name__,Equals(http_requests_total))), colName=None, schema=None) on ActorPlanDispatcher(Actor[akka://default/system/testProbe-1#-812120884],raw)
         |""".stripMargin
     maskDispatcher(execPlan.printTree()).shouldEqual(maskDispatcher(expected))
+  }
+
+  it("should materialize scalar() function args with RangeParams in seconds") {
+    val query = """scalar(http_requests_total{job = "app"}) + node_info{job = "app"}"""
+    val lp = Parser.queryRangeToLogicalPlan(query, TimeStepParams(1000, 100, 2000))
+    val execPlan = engine.materialize(lp, QueryContext(origQueryParams = PromQlQueryParams(query, 1000, 100, 2000)))
+    val funcArgs = execPlan.children.flatMap(_.rangeVectorTransformers).collect {
+      case s: ScalarOperationMapper => s.funcParams
+    }.flatten
+    funcArgs should not be empty
+    funcArgs.foreach(_.asInstanceOf[ExecPlanFuncArgs].timeStepParams shouldEqual RangeParams(1000, 100, 2000))
   }
 }

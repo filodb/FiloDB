@@ -62,10 +62,10 @@ trait  DefaultPlanner {
                                 qContext: QueryContext): Seq[FuncArgs] = functionParams map {
         case num: ScalarFixedDoublePlan => StaticFuncArgs(num.scalar, num.timeStepParams)
         case s: ScalarVaryingDoublePlan => ExecPlanFuncArgs(materialize(s, qContext),
-                                           RangeParams(s.startMs, s.stepMs, s.endMs))
+                                           RangeParams(s.startMs / 1000, s.stepMs / 1000, s.endMs / 1000))
         case t: ScalarTimeBasedPlan     => TimeFuncArgs(t.rangeParams)
         case s: ScalarBinaryOperation   => ExecPlanFuncArgs(materialize(s, qContext),
-                                           RangeParams(s.startMs, s.stepMs, s.endMs))
+                                           RangeParams(s.startMs / 1000, s.stepMs / 1000, s.endMs / 1000))
     }
     /**
      * @param logicalPlan The LogicalPlan instance
@@ -289,15 +289,15 @@ trait  DefaultPlanner {
                               lp: ScalarVaryingDoublePlan,
                               forceInProcess: Boolean = false): PlanResult = {
       val vectors = walkLogicalPlanTree(lp.vectors, qContext, forceInProcess)
+      // RangeParams is in seconds
+      val rangeParams = RangeParams(lp.startMs / 1000, lp.stepMs / 1000, lp.endMs / 1000)
       if (vectors.plans.length > 1) {
         val targetActor = PlannerUtil.pickDispatcher(vectors.plans, flightEnabled)
         val topPlan = LocalPartitionDistConcatExec(qContext, targetActor, vectors.plans)
-        topPlan.addRangeVectorTransformer(ScalarFunctionMapper(lp.function,
-          RangeParams(lp.startMs, lp.stepMs, lp.endMs)))
+        topPlan.addRangeVectorTransformer(ScalarFunctionMapper(lp.function, rangeParams))
         PlanResult(Seq(topPlan), vectors.needsStitch)
       } else {
-        vectors.plans.foreach(_.addRangeVectorTransformer(ScalarFunctionMapper(lp.function,
-          RangeParams(lp.startMs, lp.stepMs, lp.endMs))))
+        vectors.plans.foreach(_.addRangeVectorTransformer(ScalarFunctionMapper(lp.function, rangeParams)))
         vectors
       }
     }

@@ -421,7 +421,8 @@ final case class RepeatValueVector(rv: RangeVector,
       rows =>
         if (rows.hasNext) {
           val rr = rows.next()
-          Iterator.from(0, stepMs.toInt)
+          // Long offsets: an Int counter overflows for ranges > Int.MaxValue ms (~24.8 days) and never terminates
+          Iterator.iterate(0L)(_ + stepMs)
             .takeWhile(_ <= endMs - startMs).map {
               i => {
                 val t = i + startMs
@@ -468,7 +469,8 @@ sealed trait ScalarSingleValue extends ScalarRangeVector {
 
   override def rows(): RangeVectorCursor = {
     import NoCloseCursor._
-    val it = Iterator.from(0, rangeParams.stepSecs.toInt)
+    // Long offsets: an Int counter overflows for ranges > Int.MaxValue and never terminates
+    val it = Iterator.iterate(0L)(_ + rangeParams.stepSecs)
                      .takeWhile(_ <= rangeParams.endSecs - rangeParams.startSecs).map { i =>
       val t = i + rangeParams.startSecs
       new TransientRow(t * 1000, getValue(t * 1000))

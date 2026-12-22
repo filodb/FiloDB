@@ -1218,6 +1218,40 @@ class MultiPartitionPlannerSpec extends AnyFunSpec with Matchers with PlanValida
     validatePlan(execPlan, actualPlan)
   }
 
+  it("should materialize scalar() function args with RangeParams in seconds with V2 assignment partition changes") {
+    val partitionLocationProvider = new PartitionLocationProvider {
+      override def getPartitionsTrait(routingKey: Map[String, String], timeRange: TimeRange): List[PartitionAssignmentTrait] =
+        partitionsV2MultiPartitionAssignments(timeRange)
+
+      override def getMetadataPartitionsTrait(nonMetricShardKeyFilters: Seq[ColumnFilter], timeRange: TimeRange): List[PartitionAssignmentTrait] =
+        partitionsV2MultiPartitionAssignments(timeRange)
+
+      override def getPartitions(routingKey: Map[String, String], timeRange: TimeRange): List[PartitionAssignment] = ???
+
+      override def getMetadataPartitions(nonMetricShardKeyFilters: Seq[ColumnFilter], timeRange: TimeRange): List[PartitionAssignment] = ???
+    }
+
+    def execPlanFuncArgs(ep: ExecPlan): Seq[ExecPlanFuncArgs] =
+      ep.rangeVectorTransformers.toSeq.flatMap {
+        case s: ScalarOperationMapper => s.funcParams.collect { case e: ExecPlanFuncArgs => e }
+        case _                        => Nil
+      } ++ ep.children.flatMap(execPlanFuncArgs)
+
+    val engine = new MultiPartitionPlanner(partitionLocationProvider, localPlanner, "local", dataset, queryConfig, false)
+    val query = """scalar(test2{job = "app"}) + test{job = "app"}"""
+    val lp = Parser.queryRangeToLogicalPlan(query, TimeStepParams(1000, 100, 2000))
+    val execPlan = engine.materialize(lp, QueryContext(origQueryParams = PromQlQueryParams(query, 1000, 100, 2000),
+      plannerParams = PlannerParams(processMultiPartition = true)))
+
+    val funcArgs = execPlanFuncArgs(execPlan)
+    funcArgs should not be empty
+    funcArgs.foreach { f =>
+      f.timeStepParams.stepSecs shouldEqual 100
+      f.timeStepParams.startSecs should (be >= 1000L and be <= 2000L)
+      f.timeStepParams.endSecs should (be >= 1000L and be <= 2000L)
+    }
+  }
+
   it("should generate StitchRvsExec for VectorPlan with V2 assignment partition changes") {
     val partitionLocationProvider = new PartitionLocationProvider {
       override def getPartitionsTrait(routingKey: Map[String, String], timeRange: TimeRange): List[PartitionAssignmentTrait] =
