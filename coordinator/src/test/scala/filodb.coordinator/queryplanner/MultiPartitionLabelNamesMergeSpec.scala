@@ -13,7 +13,6 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.time.{Millis, Seconds, Span}
 
 import filodb.core.MetricsTestData
-import filodb.core.binaryrecord2.BinaryRecordRowReader
 import filodb.core.memstore.{FixedMaxPartitionsEvictionPolicy, TimeSeriesMemStore}
 import filodb.core.query._
 import filodb.core.store.{InMemoryMetaStore, NullColumnStore}
@@ -21,6 +20,7 @@ import filodb.prometheus.ast.TimeStepParams
 import filodb.prometheus.parse.Parser
 import filodb.query._
 import filodb.query.exec._
+import filodb.query.exec.LabelNamesTestUtil.labelNames
 import filodb.query.exec.RemoteHttpClient.configBuilder
 
 /**
@@ -96,13 +96,7 @@ class MultiPartitionLabelNamesMergeSpec extends AnyFunSpec with Matchers with Sc
 
     val resp = plan.execute(memStore, querySession).runToFuture.futureValue
     (resp: @unchecked) match {
-      case QueryResult(_, _, rvs, _, _, _, _) =>
-        rvs.flatMap { rv =>
-          rv.rows().map { row =>
-            val br = row.asInstanceOf[BinaryRecordRowReader]
-            br.schema.colValues(br.recordBase, br.recordOffset, br.schema.colNames).head
-          }.toList
-        }.toSet
+      case QueryResult(_, _, rvs, _, _, _, _) => labelNames(rvs).toSet
     }
   }
 

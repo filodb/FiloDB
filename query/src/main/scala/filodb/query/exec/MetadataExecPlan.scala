@@ -219,6 +219,48 @@ final class LabelCardinalityPresenter(val funcParams: Seq[FuncArgs]  = Nil) exte
   override protected[exec] def args: String = s"LabelCardinalityPresenter"
 }
 
+/**
+ * Collects the label names of the children of a LabelNamesDistConcatExec, without duplicates.
+ * Used for one merge only. It is not thread safe.
+ *
+ * @param limit the most label names to keep. If more are found, the extra ones are dropped
+ *              and limitReached is set.
+ */
+private[exec] final class LabelNamesMerge(limit: Int) {
+  // The unique names as UTF8, to find duplicates without making a String for every row.
+  // Each key is a copy that owns its bytes, so it stays valid when the child result memory is released.
+  private val seen = mutable.HashSet.empty[ZeroCopyUTF8String]
+  private val names = mutable.ListBuffer.empty[String]
+  var limitReached = false
+
+  def result: Seq[String] = names.toList
+
+  def add(response: QueryResult): Unit = {
+    val isStrings = response.resultSchema.columns.headOption.exists(_.colType == StringColumn)
+    response.result.foreach { rv =>
+      if (isStrings) {
+        rv.rows().foreach(row => addName(row.filoUTF8String(0)))
+      } else if (rv.rows().hasNext) {
+        // A child with no label names can answer in the map format, so only a child with rows is an error.
+        throw new UnsupportedOperationException(
+          s"Label names need string rows, but a child answered with schema ${response.resultSchema}")
+      }
+    }
+  }
+
+  private def addName(name: ZeroCopyUTF8String): Unit =
+    if (!seen.contains(name)) {
+      if (names.size >= limit) {
+        limitReached = true
+      } else {
+        // Only a new name makes a String and a copy of the bytes.
+        val str = name.toString
+        names += str
+        seen += str.utf8
+      }
+    }
+}
+
 final case class LabelNamesDistConcatExec(queryContext: QueryContext,
                                            dispatcher: PlanDispatcher,
                                            children: Seq[ExecPlan]) extends MetadataDistConcatExec {
@@ -233,17 +275,28 @@ final case class LabelNamesDistConcatExec(queryContext: QueryContext,
    * Children are shards, partitions or clusters and can hold different label names, so the result
    * must not depend on which child answers first. Empty children add nothing. If no child returns
    * a label name, no range vector is returned. The order of the label names is not defined.
+   *
+   * The merged list is cut at the execPlanSamples limit, like the label values of one shard. When that
+   * happens the result is flagged as partial.
    */
   override final def compose(childResponses: Observable[(QueryResult, Int)],
                         firstSchema: Task[ResultSchema],
                         querySession: QuerySession): Observable[RangeVector] = {
     qLogger.debug(s"NonLeafMetadataExecPlan: Merging label names of all children")
-    // Step 1: wait for the answers of all children and put every label name in one set.
-    // The set removes duplicates, because many children share label names such as _ws_ and _ns_.
-    val labelsTask = childResponses.map(_._1.result).foldLeftL(mutable.HashSet.empty[String]) { (labels, results) =>
-      results.foreach(rv => rv.rows().foreach(row => labels += row.getString(0)))
-      labels
-    }.map(_.toSeq)
+    val limit = queryContext.plannerParams.enforcedLimits.execPlanSamples
+    // Step 1: wait for the answers of all children and add every label name to one merge.
+    // The merge removes duplicates, because many children share label names such as _ws_ and _ns_.
+    val labelsTask = childResponses.map(_._1).foldLeftL(new LabelNamesMerge(limit)) { (merge, response) =>
+      merge.add(response)
+      merge
+    }.map { merge =>
+      if (merge.limitReached) {
+        querySession.resultCouldBePartial = true
+        querySession.partialResultsReason = Some(
+          s"The label names of the children were cut at $limit; apply more filters or reduce the query time-range.")
+      }
+      merge.result
+    }
     // Step 2: return one range vector with the merged label names. If there are none, return nothing.
     Observable.fromTask(labelsTask).filter(_.nonEmpty).map { labels =>
       IteratorBackedRangeVector(new CustomRangeVectorKey(Map.empty),

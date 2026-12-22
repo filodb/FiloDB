@@ -12,37 +12,11 @@ import org.scalatest.funspec.AnyFunSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.time.{Millis, Seconds, Span}
 
-import filodb.core.DatasetRef
-import filodb.core.binaryrecord2.BinaryRecordRowReader
 import filodb.core.memstore.{FixedMaxPartitionsEvictionPolicy, TimeSeriesMemStore}
-import filodb.core.metadata.Column.ColumnType
 import filodb.core.query._
-import filodb.core.query.NoCloseCursor.NoCloseCursor
 import filodb.core.store.{ChunkSource, InMemoryMetaStore, NullColumnStore}
-import filodb.memory.format.StringArrayRowReader
 import filodb.query._
-
-/**
- * A stub child that answers with a fixed list of label names after a fixed delay.
- * It lets a test control which child answers first.
- */
-final case class FixedLabelNamesExec(queryContext: QueryContext,
-                                     dispatcher: PlanDispatcher,
-                                     labels: Seq[String],
-                                     delay: FiniteDuration,
-                                     dataset: DatasetRef = DatasetRef("test")) extends MetadataLeafExecPlan {
-  override def enforceSampleLimit: Boolean = false
-
-  def doExecute(source: ChunkSource, querySession: QuerySession)(implicit sched: Scheduler): ExecResult = {
-    val rv = IteratorBackedRangeVector(new CustomRangeVectorKey(Map.empty),
-                                       NoCloseCursor(StringArrayRowReader(labels)), None)
-    val rvs = Observable.now(rv).delayExecution(delay)
-    val sch = ResultSchema(Seq(ColumnInfo("Labels", ColumnType.StringColumn)), 1)
-    ExecResult(rvs, Task.eval(sch))
-  }
-
-  def args: String = s"labels=$labels, delay=$delay"
-}
+import filodb.query.exec.LabelNamesTestUtil.labelNames
 
 /**
  * Checks how LabelNamesDistConcatExec combines the answers of its children.
@@ -56,17 +30,19 @@ class LabelNamesDistConcatSpec extends AnyFunSpec with Matchers with ScalaFuture
 
   private val config = ConfigFactory.load("application_test.conf").getConfig("filodb")
   private val queryConfig = QueryConfig(config.getConfig("query"))
-  private val querySession = QuerySession(QueryContext(), queryConfig)
   private val memStore = new TimeSeriesMemStore(
     config, new NullColumnStore, new NullColumnStore, new InMemoryMetaStore(),
     Some(new FixedMaxPartitionsEvictionPolicy(20)))
+
+  // Every test runs with its own session, so a partial flag from one test does not leak into the next.
+  private def newSession() = QuerySession(QueryContext(), queryConfig)
 
   private val dispatcher = new PlanDispatcher {
     override def isLocalCall: Boolean = true
     override def clusterName: String = "test"
     override def dispatch(plan: ExecPlanWithClientParams, source: ChunkSource)
                          (implicit sched: Scheduler): Task[QueryResponse] =
-      plan.execPlan.execute(memStore, querySession.copy(
+      plan.execPlan.execute(memStore, newSession().copy(
         preventRangeVectorSerialization = plan.clientParams.preventRangeVectorSerialization))(sched)
     override def dispatchStreaming(plan: ExecPlanWithClientParams, source: ChunkSource)
                                   (implicit sched: Scheduler): Observable[StreamQueryResponse] = ???
@@ -75,18 +51,17 @@ class LabelNamesDistConcatSpec extends AnyFunSpec with Matchers with ScalaFuture
   private def child(labels: Seq[String], delayMs: Long) =
     FixedLabelNamesExec(QueryContext(), dispatcher, labels, delayMs.millis)
 
-  private def run(children: Seq[ExecPlan]): Set[String] = {
-    val plan = LabelNamesDistConcatExec(QueryContext(), dispatcher, children)
-    val resp = plan.execute(memStore, querySession).runToFuture.futureValue
-    (resp: @unchecked) match {
-      case QueryResult(_, _, rvs, _, _, _, _) =>
-        rvs.flatMap { rv =>
-          rv.rows().map { row =>
-            val br = row.asInstanceOf[BinaryRecordRowReader]
-            br.schema.colValues(br.recordBase, br.recordOffset, br.schema.colNames).head
-          }.toList
-        }.toSet
-    }
+  private def mapChild(numRows: Int, delayMs: Long) =
+    MapFormatLabelsExec(QueryContext(), dispatcher, numRows, delayMs.millis)
+
+  private def runPlan(children: Seq[ExecPlan], queryContext: QueryContext = QueryContext()): QueryResponse =
+    LabelNamesDistConcatExec(queryContext, dispatcher, children)
+      .execute(memStore, newSession()).runToFuture.futureValue
+
+  /** Runs the merge and returns the label names. The test fails if the merge fails. */
+  private def run(children: Seq[ExecPlan]): Seq[String] = (runPlan(children): @unchecked) match {
+    case QueryResult(_, _, rvs, _, _, _, _) => labelNames(rvs)
+    case QueryError(_, _, t)                => fail(t)
   }
 
   it("should return the union of the label names of all children, fastest child first") {
@@ -94,7 +69,7 @@ class LabelNamesDistConcatSpec extends AnyFunSpec with Matchers with ScalaFuture
       child(Seq("a", "b"), 0),
       child(Seq("c", "d", "e"), 300),
       child(Seq("f"), 600)))
-    result shouldEqual Set("a", "b", "c", "d", "e", "f")
+    result.toSet shouldEqual Set("a", "b", "c", "d", "e", "f")
   }
 
   it("should return the union of the label names of all children, slowest child first") {
@@ -102,7 +77,7 @@ class LabelNamesDistConcatSpec extends AnyFunSpec with Matchers with ScalaFuture
       child(Seq("a", "b"), 600),
       child(Seq("c", "d", "e"), 300),
       child(Seq("f"), 0)))
-    result shouldEqual Set("a", "b", "c", "d", "e", "f")
+    result.toSet shouldEqual Set("a", "b", "c", "d", "e", "f")
   }
 
   it("should skip an empty child and still return the union of the others") {
@@ -110,33 +85,57 @@ class LabelNamesDistConcatSpec extends AnyFunSpec with Matchers with ScalaFuture
       child(Seq.empty, 0),
       child(Seq("a", "b"), 200),
       child(Seq("c"), 400)))
-    result shouldEqual Set("a", "b", "c")
+    result.toSet shouldEqual Set("a", "b", "c")
   }
 
   it("should not repeat a label name that several children share") {
-    val plan = LabelNamesDistConcatExec(QueryContext(), dispatcher, Seq(
+    val names = run(Seq(
       child(Seq("_ws_", "c", "a"), 100),
       child(Seq("b", "_ws_"), 0),
       child(Seq("a", "_ns_"), 200)))
-    val resp = plan.execute(memStore, querySession).runToFuture.futureValue
-    val names = (resp: @unchecked) match {
-      case QueryResult(_, _, rvs, _, _, _, _) =>
-        rvs.flatMap { rv =>
-          rv.rows().map { row =>
-            val br = row.asInstanceOf[BinaryRecordRowReader]
-            br.schema.colValues(br.recordBase, br.recordOffset, br.schema.colNames).head
-          }.toList
-        }
-    }
     // The order of the names is not defined, so sort before the comparison. A repeated name would fail it.
     names.sorted shouldEqual Seq("_ns_", "_ws_", "a", "b", "c")
   }
 
   it("should return no range vector when no child has label names") {
-    val plan = LabelNamesDistConcatExec(QueryContext(), dispatcher, Seq(child(Seq.empty, 0), child(Seq.empty, 100)))
-    val resp = plan.execute(memStore, querySession).runToFuture.futureValue
-    (resp: @unchecked) match {
-      case QueryResult(_, _, rvs, _, _, _, _) => rvs.flatMap(_.rows().toList) shouldBe empty
+    (runPlan(Seq(child(Seq.empty, 0), child(Seq.empty, 100))): @unchecked) match {
+      case QueryResult(_, _, rvs, _, _, _, _) => labelNames(rvs) shouldBe empty
+    }
+  }
+
+  it("should fail with a clear error when the children answer in the map format with rows") {
+    // Children that answer with different formats are already rejected by the non-leaf plan (SchemaMismatch).
+    // This is the case where all of them use the map format, which cannot be merged as label names.
+    runPlan(Seq(mapChild(2, 0), mapChild(1, 100))) match {
+      case QueryError(_, _, t) =>
+        t shouldBe a[UnsupportedOperationException]
+        t.getMessage should include("string rows")
+      case other => fail(s"Expected a QueryError but got $other")
+    }
+  }
+
+  private def contextWithLimit(limit: Int) = QueryContext(plannerParams = PlannerParams(
+    enforcedLimits = PerQueryLimits.defaultEnforcedLimits().copy(execPlanSamples = limit)))
+
+  it("should cut the merged label names at the limit and flag the result as partial") {
+    val children = Seq(child(Seq("a", "b"), 0), child(Seq("b", "c", "d"), 100), child(Seq("e"), 200))
+    (runPlan(children, contextWithLimit(3)): @unchecked) match {
+      case QueryResult(_, _, rvs, _, _, isPartialResult, reason) =>
+        val names = labelNames(rvs)
+        names.size shouldEqual 3
+        names.distinct.size shouldEqual 3
+        Set("a", "b", "c", "d", "e") should contain allElementsOf names
+        isPartialResult shouldEqual true
+        reason.getOrElse("") should include("cut at 3")
+    }
+  }
+
+  it("should not flag the result as partial when the label names fit exactly in the limit") {
+    val children = Seq(child(Seq("a", "b"), 0), child(Seq("b", "c", "d"), 100), child(Seq("e", "a"), 200))
+    (runPlan(children, contextWithLimit(5)): @unchecked) match {
+      case QueryResult(_, _, rvs, _, _, isPartialResult, _) =>
+        labelNames(rvs).toSet shouldEqual Set("a", "b", "c", "d", "e")
+        isPartialResult shouldEqual false
     }
   }
 
@@ -148,28 +147,16 @@ class LabelNamesDistConcatSpec extends AnyFunSpec with Matchers with ScalaFuture
       InProcessPlanDispatcher(queryConfig), labels, 5.seconds)
 
   it("should return the labels of the other children, flagged as partial, when a child times out") {
-    val plan = LabelNamesDistConcatExec(QueryContext(), dispatcher,
-      Seq(child(Seq("a", "b"), 0), child(Seq("c"), 100), slowChild(Seq("z"), allowPartialResults = true)))
-    // A new session, so the partial flag does not leak into the other tests.
-    val resp = plan.execute(memStore, QuerySession(QueryContext(), queryConfig)).runToFuture.futureValue
-    (resp: @unchecked) match {
+    val children = Seq(child(Seq("a", "b"), 0), child(Seq("c"), 100), slowChild(Seq("z"), allowPartialResults = true))
+    (runPlan(children): @unchecked) match {
       case QueryResult(_, _, rvs, _, _, isPartialResult, _) =>
-        val names = rvs.flatMap { rv =>
-          rv.rows().map { row =>
-            val br = row.asInstanceOf[BinaryRecordRowReader]
-            br.schema.colValues(br.recordBase, br.recordOffset, br.schema.colNames).head
-          }.toList
-        }.toSet
-        names shouldEqual Set("a", "b", "c")
+        labelNames(rvs).toSet shouldEqual Set("a", "b", "c")
         isPartialResult shouldEqual true
     }
   }
 
   it("should fail with a timeout when a child times out and partial results are not allowed") {
-    val plan = LabelNamesDistConcatExec(QueryContext(), dispatcher,
-      Seq(child(Seq("a", "b"), 0), slowChild(Seq("z"), allowPartialResults = false)))
-    val resp = plan.execute(memStore, QuerySession(QueryContext(), queryConfig)).runToFuture.futureValue
-    resp match {
+    runPlan(Seq(child(Seq("a", "b"), 0), slowChild(Seq("z"), allowPartialResults = false))) match {
       case QueryError(_, _, t) => t shouldBe a[java.util.concurrent.TimeoutException]
       case other               => fail(s"Expected a QueryError but got $other")
     }
