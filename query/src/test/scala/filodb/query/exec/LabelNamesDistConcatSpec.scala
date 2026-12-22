@@ -139,4 +139,39 @@ class LabelNamesDistConcatSpec extends AnyFunSpec with Matchers with ScalaFuture
       case QueryResult(_, _, rvs, _, _, _, _) => rvs.flatMap(_.rows().toList) shouldBe empty
     }
   }
+
+  // A child that needs 5 seconds to answer. Its deadline is 500 ms (query timeout 1500 ms minus 1 second),
+  // so InProcessPlanDispatcher cuts it off. The setting allowPartialResults decides what happens next.
+  private def slowChild(labels: Seq[String], allowPartialResults: Boolean) =
+    FixedLabelNamesExec(
+      QueryContext(plannerParams = PlannerParams(allowPartialResults = allowPartialResults, queryTimeoutMillis = 1500)),
+      InProcessPlanDispatcher(queryConfig), labels, 5.seconds)
+
+  it("should return the labels of the other children, flagged as partial, when a child times out") {
+    val plan = LabelNamesDistConcatExec(QueryContext(), dispatcher,
+      Seq(child(Seq("a", "b"), 0), child(Seq("c"), 100), slowChild(Seq("z"), allowPartialResults = true)))
+    // A new session, so the partial flag does not leak into the other tests.
+    val resp = plan.execute(memStore, QuerySession(QueryContext(), queryConfig)).runToFuture.futureValue
+    (resp: @unchecked) match {
+      case QueryResult(_, _, rvs, _, _, isPartialResult, _) =>
+        val names = rvs.flatMap { rv =>
+          rv.rows().map { row =>
+            val br = row.asInstanceOf[BinaryRecordRowReader]
+            br.schema.colValues(br.recordBase, br.recordOffset, br.schema.colNames).head
+          }.toList
+        }.toSet
+        names shouldEqual Set("a", "b", "c")
+        isPartialResult shouldEqual true
+    }
+  }
+
+  it("should fail with a timeout when a child times out and partial results are not allowed") {
+    val plan = LabelNamesDistConcatExec(QueryContext(), dispatcher,
+      Seq(child(Seq("a", "b"), 0), slowChild(Seq("z"), allowPartialResults = false)))
+    val resp = plan.execute(memStore, QuerySession(QueryContext(), queryConfig)).runToFuture.futureValue
+    resp match {
+      case QueryError(_, _, t) => t shouldBe a[java.util.concurrent.TimeoutException]
+      case other               => fail(s"Expected a QueryError but got $other")
+    }
+  }
 }
