@@ -97,7 +97,8 @@ class HighAvailabilityPlanner(dsRef: DatasetRef,
         case lp: LabelValues         =>
           LabelValuesDistConcatExec(queryContext, inProcessPlanDispatcher, localMetaFirst)
         case lp: LabelNames          =>
-          LabelNamesDistConcatExec(queryContext, inProcessPlanDispatcher, localMetaFirst)
+          // The label names of all children are merged, so the order of the children does not matter.
+          LabelNamesDistConcatExec(queryContext, inProcessPlanDispatcher, execPlans)
         case lp: SeriesKeysByFilters =>
           PartKeysDistConcatExec(queryContext, inProcessPlanDispatcher, localMetaFirst)
         case lp: TsCardinalities     =>

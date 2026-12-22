@@ -1618,8 +1618,8 @@ class MultiPartitionPlanner(val partitionLocationProvider: PartitionLocationProv
           execPlans.sortWith((x, _) => !x.isInstanceOf[MetadataRemoteExec]))
         case _: LabelValues => LabelValuesDistConcatExec(qContext, inProcessPlanDispatcher,
           execPlans.sortWith((x, _) => !x.isInstanceOf[MetadataRemoteExec]))
-        case _: LabelNames => LabelNamesDistConcatExec(qContext, inProcessPlanDispatcher,
-          execPlans.sortWith((x, _) => !x.isInstanceOf[MetadataRemoteExec]))
+        // The label names of all children are merged, so the order of the children does not matter.
+        case _: LabelNames => LabelNamesDistConcatExec(qContext, inProcessPlanDispatcher, execPlans)
         case _: LabelCardinality => LabelCardinalityReduceExec(qContext, inProcessPlanDispatcher,
           execPlans.sortWith((x, _) => !x.isInstanceOf[MetadataRemoteExec]))
         case _: LabelAudit =>

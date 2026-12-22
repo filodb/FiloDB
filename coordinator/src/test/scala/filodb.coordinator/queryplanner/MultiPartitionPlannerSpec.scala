@@ -2118,6 +2118,13 @@ class MultiPartitionPlannerSpec extends AnyFunSpec with Matchers with PlanValida
       .children(0).asInstanceOf[PartKeysExec].end shouldEqual (endSeconds * 1000)
   }
 
+  // The label names of all children are merged, so a test must not depend on the order of the children.
+  private def remoteChild(plan: ExecPlan): MetadataRemoteExec =
+    plan.children.collectFirst { case r: MetadataRemoteExec => r }.get
+
+  private def localChild(plan: ExecPlan): LabelNamesDistConcatExec =
+    plan.children.collectFirst { case l: LabelNamesDistConcatExec => l }.get
+
   it("should materialize LabelNames query correctly") {
     val (startSeconds: Int, endSeconds: Int, engine: MultiPartitionPlanner) = getPlannerForMetadataQueryTests
 
@@ -2132,12 +2139,12 @@ class MultiPartitionPlannerSpec extends AnyFunSpec with Matchers with PlanValida
     execPlan.children.size shouldEqual 2
 
     val expectedUrlParams = Map("match[]" -> promQl)
-    execPlan.children(1).asInstanceOf[MetadataRemoteExec].urlParams shouldEqual(expectedUrlParams)
-    execPlan.children(1).asInstanceOf[MetadataRemoteExec].queryContext.origQueryParams.asInstanceOf[PromQlQueryParams].
+    remoteChild(execPlan).urlParams shouldEqual(expectedUrlParams)
+    remoteChild(execPlan).queryContext.origQueryParams.asInstanceOf[PromQlQueryParams].
       endSecs shouldEqual(localPartitionStart - 1)
-    execPlan.children(0).asInstanceOf[LabelNamesDistConcatExec]
+    localChild(execPlan)
       .children(0).asInstanceOf[LabelNamesExec].startMs shouldEqual (localPartitionStart * 1000)
-    execPlan.children(0).asInstanceOf[LabelNamesDistConcatExec]
+    localChild(execPlan)
       .children(0).asInstanceOf[LabelNamesExec].endMs shouldEqual (endSeconds * 1000)
   }
 
@@ -2155,12 +2162,12 @@ class MultiPartitionPlannerSpec extends AnyFunSpec with Matchers with PlanValida
     execPlan.children.size shouldEqual 2
 
     val expectedUrlParams = Map("match[]" -> promQl)
-    execPlan.children(1).asInstanceOf[MetadataRemoteExec].urlParams shouldEqual (expectedUrlParams)
-    execPlan.children(1).asInstanceOf[MetadataRemoteExec].queryContext.origQueryParams.asInstanceOf[PromQlQueryParams].
+    remoteChild(execPlan).urlParams shouldEqual (expectedUrlParams)
+    remoteChild(execPlan).queryContext.origQueryParams.asInstanceOf[PromQlQueryParams].
       endSecs shouldEqual (localPartitionStart - 1)
-    execPlan.children(0).asInstanceOf[LabelNamesDistConcatExec]
+    localChild(execPlan)
       .children(0).asInstanceOf[LabelNamesExec].startMs shouldEqual (localPartitionStart * 1000)
-    execPlan.children(0).asInstanceOf[LabelNamesDistConcatExec]
+    localChild(execPlan)
       .children(0).asInstanceOf[LabelNamesExec].endMs shouldEqual (endSeconds * 1000)
   }
 
@@ -2178,12 +2185,12 @@ class MultiPartitionPlannerSpec extends AnyFunSpec with Matchers with PlanValida
     execPlan.children.size shouldEqual 2
 
     val expectedUrlParams = Map("match[]" -> "{}")
-    execPlan.children(1).asInstanceOf[MetadataRemoteExec].urlParams shouldEqual (expectedUrlParams)
-    execPlan.children(1).asInstanceOf[MetadataRemoteExec].queryContext.origQueryParams.asInstanceOf[PromQlQueryParams].
+    remoteChild(execPlan).urlParams shouldEqual (expectedUrlParams)
+    remoteChild(execPlan).queryContext.origQueryParams.asInstanceOf[PromQlQueryParams].
       endSecs shouldEqual (localPartitionStart - 1)
-    execPlan.children(0).asInstanceOf[LabelNamesDistConcatExec]
+    localChild(execPlan)
       .children(0).asInstanceOf[LabelNamesExec].startMs shouldEqual (localPartitionStart * 1000)
-    execPlan.children(0).asInstanceOf[LabelNamesDistConcatExec]
+    localChild(execPlan)
       .children(0).asInstanceOf[LabelNamesExec].endMs shouldEqual (endSeconds * 1000)
   }
 
