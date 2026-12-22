@@ -315,6 +315,20 @@ class BlockMemFactory(blockStore: BlockManager,
     metaAddr
   }
 
+  /**
+    * Abandons the current metadata span without writing metadata, e.g. when an allocation in it failed.
+    * Nothing allocated in the span may be used afterwards. Blocks the span filled are handled as full
+    * blocks are normally; the current block stays in use.
+    * IMPORTANT: Call while holding blockMemFactory.synchronized, as for startMetaSpan and endMetaSpan
+    */
+  def abortMetaSpan(): Unit = {
+    metadataSpan.filterNot(_ eq currentBlock).foreach { blk =>
+      if (markFullBlocksAsReclaimable) blk.markReclaimable() else fullBlocksToBeMarkedAsReclaimable += blk
+    }
+    metadataSpan.clear()
+    metadataSpanActive = false
+  }
+
   def markFullBlocksReclaimable(): Unit = synchronized {
     fullBlocksToBeMarkedAsReclaimable.foreach(_.markReclaimable())
     fullBlocksToBeMarkedAsReclaimable.clear()

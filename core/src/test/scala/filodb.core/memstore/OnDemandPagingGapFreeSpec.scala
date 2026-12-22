@@ -8,6 +8,7 @@ import scala.concurrent.duration._
 import scala.jdk.CollectionConverters._
 
 import com.typesafe.config.{Config, ConfigFactory}
+import monix.eval.Task
 import monix.execution.ExecutionModel.BatchedExecution
 import monix.execution.Scheduler
 import monix.reactive.Observable
@@ -19,7 +20,7 @@ import org.scalatest.time.{Millis, Seconds, Span}
 
 import filodb.core._
 import filodb.core.metadata.Schemas
-import filodb.core.query.{ColumnFilter, Filter, QuerySession}
+import filodb.core.query.{ColumnFilter, Filter, QueryLimitException, QuerySession}
 import filodb.core.store._
 import filodb.memory.BinaryRegionLarge
 import filodb.memory.format.ZeroCopyUTF8String
@@ -246,6 +247,32 @@ class OnDemandPagingGapFreeSpec extends AnyFunSpec with Matchers with BeforeAndA
     // The next query pages in everything before the earliest chunk in memory
     queryRows(T0, seriesEnd) shouldEqual numSamples
     colStore.readRanges.size shouldEqual 1
+  }
+
+  it("should fail an ODP query cleanly when block memory runs out while headroom eviction waits for the lock") {
+    val shard = ingestAndStopSet1()
+    shard.evictPartitions(1) shouldEqual true
+    // Use up every free block, as a burst of ODP queries would
+    val blockManager = shard.partitionMaker.blockManager
+    blockManager.requestBlocks(blockManager.numFreeBlocks * blockManager.blockSizeInBytes, odp = true)
+    blockManager.numFreeBlocks shouldEqual 0
+
+    val split = memStore.getScanSplits(dataset1.ref, 1).head
+    val query = QuerySession.makeForTestingOnly()
+    memStore.acquireSharedLock(dataset1.ref, 0, query)
+    // With under 1% free, the headroom task forces eviction, but first waits for the lock this query holds
+    val headroom = Task.eval(shard.evictForHeadroom(runPendingWorkWhileWaiting = true))
+                       .executeOn(shard.ingestSched).runToFuture
+    try {
+      val error = memStore.scanPartitions(dataset1.ref, Seq(0, 1), FilteredPartitionScan(split, set1),
+        TimeRangeChunkScan(firstStart, firstEnd), query).toListL.runToFuture.failed.futureValue
+      error shouldBe a[QueryLimitException]
+      shard.partitions.get(0).numChunks shouldEqual 0 // nothing half paged in
+    } finally query.close()
+    headroom.futureValue shouldEqual true // evicts once the query has released the lock
+
+    // The shard keeps serving queries
+    queryRows(set2Start, set2Start + 5.minutes.toMillis, set2) shouldEqual 6
   }
 
   it("should keep the old paging when odp-gap-free-paging-enabled is false") {
