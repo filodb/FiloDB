@@ -27,7 +27,7 @@ Each FiloDB dataset/stream is sharded, with one shard equal to a Kafka partition
 * Dataset B - lower importance time series, higher volume:  topic prod_all, flush every 3 hours, 2GB storage per shard
 
 #### Basic Configuration
-Create your custom source config file, e.g. [example-source.conf](../kafka/src/main/resources/example-source.conf)
+Create your custom source config file, e.g. [example-source.conf](../kafka/src/test/resources/example-source.conf)
 
 NOTE: for the latest and most up to date, see [timeseries-dev-source.conf](../conf/timeseries-dev-source.conf).
 

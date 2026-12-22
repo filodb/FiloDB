@@ -81,14 +81,14 @@ is supplied via the ingestion config file for the dataset. See
 This happens in a spark job that runs every 6 hours. There are two jobs:
 1. First Spark job downsamples the data ingested in last 6 hours by reading the raw data cassandra keyspace,
    compresses it into one chunkset for each time series partition and writes them to the Cassandra 
-   tables of downsample keyspace. See [DownsamplerMain](spark-jobs/src/main/scala/filodb/downsampler/chunk/DownsamplerMain.scala)
+   tables of downsample keyspace. See [DownsamplerMain](../spark-jobs/src/main/scala/filodb/downsampler/chunk/DownsamplerMain.scala)
    for more details on how it works.
 2. Second Spark job copies the partition keys table updates from raw data keyspace, and copies any modified entries into the
    downsample keyspace tables.
 
 ## Querying of Downsample Data
 
-A separate FiloDB cluster setup using [DonwsampledTimeSeriesStore](core/src/main/scala/filodb.core/downsample/DownsampledTimeSeriesStore.scala)
+A separate FiloDB cluster setup using [DonwsampledTimeSeriesStore](../core/src/main/scala/filodb.core/downsample/DownsampledTimeSeriesStore.scala)
 configuration allows queries of downsampled data written by the downsampler jobs to the downsample cassandra keyspace.
 
 The FiloDB Chunk scans automatically translates queries to select the right column under the hood when querying downsampled

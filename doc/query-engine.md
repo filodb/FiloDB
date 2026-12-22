@@ -269,7 +269,7 @@ There are two categories of `RangeFunction`s.  The chunked range functions have 
 * Correct monotonically increasing counters
 * Include one last sample outside the fixed time window when necessary
 
-Look here for examples of [RangeFunctions](../query/exec/rangefn/RangeFunction.scala) 
+Look here for examples of [RangeFunctions](../query/src/main/scala/filodb/query/exec/rangefn/RangeFunction.scala) 
 
 ### MultiSchemaPartitionsExec and Schema Selection
 
@@ -327,7 +327,7 @@ done in three phases:
 3. **Present:** Convert the accumulated result into the final presentable result.
 
 For details of the map, reduce and present steps of each aggregation visit the scaladoc documentation
-of each type of [RowAggregator](../query/exec/AggrOverRangeVectors.scala)
+of each type of [RowAggregator](../query/src/main/scala/filodb/query/exec/AggrOverRangeVectors.scala)
 
 ### Histogram Backward Compatibility
 

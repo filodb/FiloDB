@@ -99,7 +99,7 @@ Currently, incoming histograms which are cumulative are encoded on the wire usin
 - Since encoded histograms are variable-length, we facilitate fast lookup of histograms within a HistogramVector by grouping histograms into "sections".  Sections have headers to make it easy to skip over entire sections.
 - Currently, the delta-encoded histogram format also serves as the compressed vector format, ie there is no further compression after arrival.
 
-Please see [BinaryHistogram](../memory/src/main/scala/filodb.memory/format/vectors/HistogramVector.scala) for more details about the on-the-wire / BinaryRecord format used for histograms.
+Please see [BinaryHistogram](../core/src/main/scala/filodb.memory/format/vectors/HistogramVector.scala) for more details about the on-the-wire / BinaryRecord format used for histograms.
 
 ### 2D Delta Compression
 
