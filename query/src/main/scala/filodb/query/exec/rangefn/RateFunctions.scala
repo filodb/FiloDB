@@ -78,34 +78,31 @@ object RateFunctions {
                        isCounter: Boolean,
                        isRate: Boolean): Double = {
     var durationToStart = (sample1Time - windowStart).toDouble / 1000
-    val durationToEnd = (windowEnd - sample2Time).toDouble / 1000
+    var durationToEnd = (windowEnd - sample2Time).toDouble / 1000
     val sampledInterval = (sample2Time - sample1Time).toDouble / 1000
     val averageDurationBetweenSamples = sampledInterval / (numSamples.toDouble - 1)
     val delta = sample2Value - sample1Value
-    //scalastyle:off
-    // println(s"XXX: windowStart=$windowStart windowEnd=$windowEnd numSamples=$numSamples")
-    // println(s"\tsample1: t=$sample1Time v=$sample1Value\n\tsample2: t=$sample2Time v=$sample2Value")
-    //scalastyle:on
 
+    // If the first/last samples are close to the boundaries of the range, extrapolate all the way to the boundary.
+    // "Close" means within 110% of the average sample spacing. Otherwise assume the series starts/ends within the
+    // range and only extrapolate by half the average sample spacing.
+    val extrapolationThreshold = averageDurationBetweenSamples * 1.1
+    if (durationToStart >= extrapolationThreshold) durationToStart = averageDurationBetweenSamples / 2
+    if (durationToEnd >= extrapolationThreshold) durationToEnd = averageDurationBetweenSamples / 2
+
+    // Counters cannot be negative. If we have any slope at all (i.e. the value went up), we can extrapolate the
+    // zero point of the counter. If the duration to the zero point is shorter than durationToStart, we take the
+    // zero point as the start of the series, thereby avoiding extrapolation to negative counter values.
+    // This must be applied AFTER the threshold check above so it only ever shortens the extrapolation; applying
+    // it before can lengthen it and make lower histogram buckets exceed higher ones (Prometheus #13725, v2.51).
     if (isCounter && delta > 0 && sample1Value >= 0) {
-      // Counters cannot be negative. If we have any slope at all (i.e. resultValue went up), we can extrapolate
-      // the zero point of the counter. If the duration to the  zero point is shorter than the durationToStart, we
-      // take the zero point as the start of the series, thereby avoiding extrapolation to negative counter values.
       val durationToZero = sampledInterval * (sample1Value / delta)
       if (durationToZero < durationToStart) {
         durationToStart = durationToZero
       }
     }
-    // If the first/last samples are close to the boundaries of the range, extrapolate the result. This is as we
-    // expect that another sample will exist given the spacing between samples we've seen thus far, with an
-    // allowance for noise.
-    val extrapolationThreshold = averageDurationBetweenSamples * 1.1
-    var extrapolateToInterval: Double = sampledInterval
-    extrapolateToInterval +=
-      (if (durationToStart < extrapolationThreshold) durationToStart else averageDurationBetweenSamples / 2)
-    extrapolateToInterval +=
-      (if (durationToEnd < extrapolationThreshold) durationToEnd else averageDurationBetweenSamples / 2)
-    val scaledDelta = delta * (extrapolateToInterval / sampledInterval)
+
+    val scaledDelta = delta * ((sampledInterval + durationToStart + durationToEnd) / sampledInterval)
     // for rate, we need rate as a per-second value
     val result = if (isRate) (scaledDelta / (windowEnd - windowStart) * 1000) else scaledDelta
     result
