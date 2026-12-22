@@ -278,6 +278,8 @@ trait ExecPlan extends QueryCommand {
             case srv: SerializableRangeVector                                     => srv
             case rv: RangeVector if querySession.preventRangeVectorSerialization  => rv
             case rv: RangeVector =>
+              // Lazy RVs do their work while being serialized; stop between RVs once past the deadline
+              queryContext.checkQueryTimeout(s"serialize-${this.getClass.getSimpleName}")
               val execPlanString = queryWithPlanName(queryContext)
               val srv = SerializedRangeVector(rv, builder, recordSchema, execPlanString, querySession.queryStats)
               val samplesScannedConfig = querySession.qContext.plannerParams.samplesScannedConfig;
@@ -531,6 +533,8 @@ trait ExecPlan extends QueryCommand {
             case srv: SerializableRangeVector                                     => srv
             case rv: RangeVector  if querySession.preventRangeVectorSerialization => rv
             case rv: RangeVector                                                  =>
+              // Lazy RVs do their work while being serialized; stop between RVs once past the deadline
+              queryContext.checkQueryTimeout(s"serialize-${this.getClass.getSimpleName}")
               // materialize, and limit rows per RV
               val execPlanString = queryWithPlanName(queryContext)
               val srv = SerializedRangeVector(rv, builder, recordSchema, execPlanString, querySession.queryStats)

@@ -20,7 +20,8 @@ import monix.reactive.Observable
 import org.asynchttpclient.{AsyncHttpClientConfig, DefaultAsyncHttpClientConfig}
 import org.asynchttpclient.proxy.ProxyServer
 
-import filodb.core.query.{PromQlQueryParams, QuerySession, QueryStats, QueryWarnings}
+import filodb.core.QueryTimeoutException
+import filodb.core.query.{PlannerParams, PromQlQueryParams, QuerySession, QueryStats, QueryWarnings}
 import filodb.core.store.ChunkSource
 import filodb.query._
 
@@ -83,6 +84,20 @@ trait RemoteExec extends LeafExecPlan with StrictLogging {
 
   def sendRequest(span: Span, timeoutMs: Long, session: QuerySession)
                  (implicit sched: Scheduler): Task[QueryResponse]
+
+  /**
+   * PlannerParams to send to another partition. The receiving side starts a new QueryContext (and so a new
+   * submitTime), so send the time this query has left as its timeout rather than the original full timeout:
+   * the remote query then ends at the same wall-clock deadline instead of restarting the clock at every hop.
+   */
+  def remotePlannerParams: PlannerParams = {
+    val remaining = queryContext.queryTimeRemaining
+    if (remaining < 1) {
+      throw QueryTimeoutException(System.currentTimeMillis() - queryContext.submitTime, this.getClass.getName)
+    }
+    queryContext.plannerParams.copy(processMultiPartition = false,
+      queryTimeoutMillis = math.min(remaining, queryContext.plannerParams.queryTimeoutMillis.toLong).toInt)
+  }
 
   def getUrlParams(): Map[String, String] = {
     var finalUrlParams = urlParams ++

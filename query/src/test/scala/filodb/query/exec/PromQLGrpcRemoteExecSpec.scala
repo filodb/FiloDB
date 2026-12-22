@@ -2,7 +2,7 @@ package filodb.query.exec
 
 import com.typesafe.config.ConfigFactory
 import com.typesafe.scalalogging.StrictLogging
-import filodb.core.MetricsTestData
+import filodb.core.{MetricsTestData, QueryTimeoutException}
 import filodb.core.binaryrecord2.RecordSchema
 import filodb.core.metadata.Column.ColumnType
 import filodb.core.metadata.{Dataset, DatasetOptions}
@@ -186,6 +186,22 @@ class PromQLGrpcRemoteExecSpec extends AnyFunSpec with Matchers with ScalaFuture
     qr.resultSchema shouldEqual ResultSchema.empty
     qr.result shouldEqual Nil
     qr.queryStats shouldEqual QueryStats()
+  }
+
+  it ("should send the remote partition the time the query has left, not its original timeout") {
+    val params = PromQlQueryParams("""foo{app="app1"}""", 0, 0, 0)
+    // 60s timeout, 20s of it already spent
+    val queryContext = QueryContext(origQueryParams = params,
+      plannerParams = PlannerParams(queryTimeoutMillis = 60000), submitTime = System.currentTimeMillis() - 20000)
+    val exec = PromQLGrpcRemoteExec(channel, 60000, queryContext, dispatcher, timeseriesDataset.ref,
+      "plannerSelector", "testWorkUnit")
+    val sent = exec.getGrpcRequest("plannerSelector").getPlannerParams
+    sent.getQueryTimeoutMillis should (be > 39000 and be <= 40000)
+    sent.getProcessMultiPartition shouldEqual false
+
+    // Past the deadline: fail instead of granting the remote partition a fresh timeout
+    val expired = exec.copy(queryContext = queryContext.copy(submitTime = System.currentTimeMillis() - 61000))
+    intercept[QueryTimeoutException](expired.getGrpcRequest("plannerSelector"))
   }
 
   it ("should convert the streaming records from gRPC service to a error ") {

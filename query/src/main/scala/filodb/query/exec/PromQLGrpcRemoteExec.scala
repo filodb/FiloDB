@@ -52,7 +52,7 @@ trait GrpcRemoteExec extends RemoteExec {
     def getGrpcRequest(plannerSelector: String): Request = {
         val builder = Request.newBuilder()
         builder.setQueryParams(promQlQueryParams.toProto)
-        builder.setPlannerParams(queryContext.plannerParams.copy(processMultiPartition = false).toProto)
+        builder.setPlannerParams(remotePlannerParams.toProto)
         builder.setPlannerSelector(plannerSelector)
         builder.build()
     }

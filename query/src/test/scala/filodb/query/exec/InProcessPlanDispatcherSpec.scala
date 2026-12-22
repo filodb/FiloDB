@@ -1,10 +1,11 @@
 package filodb.query.exec
 
 import java.util.concurrent.{Executors, TimeUnit}
+import java.util.concurrent.atomic.AtomicBoolean
 
 import scala.collection.immutable
-import scala.concurrent.ExecutionContext
-import scala.concurrent.duration.FiniteDuration
+import scala.concurrent.{ExecutionContext, TimeoutException}
+import scala.concurrent.duration.{DurationInt, FiniteDuration}
 
 import com.typesafe.config.{Config, ConfigFactory}
 import monix.eval.Task
@@ -210,6 +211,48 @@ class InProcessPlanDispatcherSpec extends AnyFunSpec
         r.result.size shouldEqual 0
     }
   }
+  it("should time out at the query's remaining time, not a fresh deadline counted from dispatch") {
+    val dispatcher: PlanDispatcher = InProcessPlanDispatcher(QueryConfig.unitTestingQueryConfig)
+    val filters = Seq(ColumnFilter("__name__", Filter.Equals("http_req_total".utf8)))
+    val child = MultiSchemaPartitionsExec(QueryContext(),
+      DelayedDispatcher(memStore, querySession, 3.seconds, new AtomicBoolean()), timeseriesDataset.ref,
+      0, filters, AllChunkScan, "_metric_")
+    // 2s timeout, 1.5s of it already spent before this in-process step: 0.5s left
+    val ctx = QueryContext(plannerParams = PlannerParams(queryTimeoutMillis = 2000),
+      submitTime = System.currentTimeMillis() - 1500)
+    val sep = StitchRvsExec(ctx, dispatcher, None, Seq(child))
+    val start = System.currentTimeMillis()
+    val result = dispatcher.dispatch(ExecPlanWithClientParams(sep, ClientParams(2000), querySession), source)
+      .attempt.runToFuture.futureValue
+    val tookMs = System.currentTimeMillis() - start
+    result.left.toOption.get shouldBe a[TimeoutException]
+    tookMs should be < 1500L // a fresh 2s deadline would only give up after ~2000 ms
+  }
+
+  it("should not start an in-process plan once the query has no time left") {
+    val dispatcher: PlanDispatcher = InProcessPlanDispatcher(QueryConfig.unitTestingQueryConfig)
+    val filters = Seq(ColumnFilter("__name__", Filter.Equals("http_req_total".utf8)))
+    val childDispatched = new AtomicBoolean()
+    val child = MultiSchemaPartitionsExec(QueryContext(),
+      DelayedDispatcher(memStore, querySession, 0.seconds, childDispatched), timeseriesDataset.ref,
+      0, filters, AllChunkScan, "_metric_")
+    val expired = QueryContext(plannerParams = PlannerParams(queryTimeoutMillis = 2000),
+      submitTime = System.currentTimeMillis() - 5000)
+    // Not allowed partial results: the expired deadline surfaces as a timeout
+    val strict = StitchRvsExec(expired, dispatcher, None, Seq(child))
+    dispatcher.dispatch(ExecPlanWithClientParams(strict, ClientParams(2000), querySession), source)
+      .attempt.runToFuture.futureValue.left.toOption.get shouldBe a[TimeoutException]
+    // Allowed partial results: handled like any other in-process timeout
+    val partial = StitchRvsExec(expired.copy(plannerParams = expired.plannerParams.copy(allowPartialResults = true)),
+      dispatcher, None, Seq(child))
+    dispatcher.dispatch(ExecPlanWithClientParams(partial, ClientParams(2000), querySession), source)
+      .runToFuture.futureValue match {
+      case r: QueryResult => r.partialResultReason.isDefined shouldEqual true
+      case other          => fail(s"expected an empty partial result, got $other")
+    }
+    childDispatched.get() shouldEqual false
+  }
+
   it("should extract partition from hostname at construction") {
     val dispatcherDeployment = new InProcessPlanDispatcher(queryConfig) {
       override val clusterName = "query-server-api-tsdb1000-66bdd86ffd-bcdrt"
@@ -232,4 +275,18 @@ case class DummyDispatcher(memStore: TimeSeriesMemStore, querySession: QuerySess
                                  source: ChunkSource)(implicit sched: Scheduler): Observable[StreamQueryResponse] = {
     plan.execPlan.executeStreaming(memStore, querySession)
   }
+}
+
+/** Runs the plan after `delay`, recording that it was dispatched; stands in for a slow child. */
+case class DelayedDispatcher(memStore: TimeSeriesMemStore, querySession: QuerySession,
+                             delay: FiniteDuration, dispatched: AtomicBoolean) extends PlanDispatcher {
+  override def dispatch(plan: ExecPlanWithClientParams, source: ChunkSource)
+                       (implicit sched: Scheduler): Task[QueryResponse] =
+    Task.eval(dispatched.set(true)) >> Task.sleep(delay) >> plan.execPlan.execute(memStore, querySession)
+
+  override def clusterName: String = ???
+
+  override def isLocalCall: Boolean = true
+  override def dispatchStreaming(plan: ExecPlanWithClientParams,
+                                 source: ChunkSource)(implicit sched: Scheduler): Observable[StreamQueryResponse] = ???
 }
