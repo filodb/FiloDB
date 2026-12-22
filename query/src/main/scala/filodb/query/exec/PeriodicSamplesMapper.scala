@@ -45,6 +45,9 @@ final case class PeriodicSamplesMapper(startMs: Long,
 
   val startWithOffset = startMs - offsetMs.getOrElse(0L)
   val endWithOffset = endMs - offsetMs.getOrElse(0L)
+  // Windows are computed over [start - offset, end - offset]; emitted timestamps are shifted back by offset so
+  // output is in query time. Done inside the window iterators to avoid allocating a row per output sample.
+  private val outputTsOffsetMs = offsetMs.getOrElse(0L)
   val outputRvRange = Some(RvRange(startMs, stepMs, endMs))
 
   val isLastFn = functionId.isEmpty || functionId.contains(InternalRangeFunction.LastSampleHistMaxMin) ||
@@ -84,7 +87,7 @@ final case class PeriodicSamplesMapper(startMs: Long,
     // so that it returns value present at time - staleSampleAfterMs
     val windowLength = windowToUse.getOrElse(querySession.queryConfig.staleSampleAfterMs + 1)
 
-    val rvs = sampleRangeFunc match {
+    sampleRangeFunc match {
       case _: ChunkedRangeFunction[_] if valColType == ColumnType.HistogramColumn =>
         source.map { rv =>
           val histRow = if (hasMaxMinCol) new TransientHistMaxMinRow() else new TransientHistRow()
@@ -106,7 +109,7 @@ final case class PeriodicSamplesMapper(startMs: Long,
           }
           IteratorBackedRangeVector(rv.key,
             new ChunkedWindowIteratorH(rdrv, startWithOffset, adjustedStep, endWithOffset,
-                    extendedWindow, chunkedHRangeFunc, querySession, histRow), outputRvRange)
+                    extendedWindow, chunkedHRangeFunc, querySession, histRow, outputTsOffsetMs), outputRvRange)
         }
       case _: ChunkedRangeFunction[_] =>
         source.map { rv =>
@@ -131,7 +134,7 @@ final case class PeriodicSamplesMapper(startMs: Long,
           }
           IteratorBackedRangeVector(rv.key,
             new ChunkedWindowIteratorD(rdrv, startWithOffset, adjustedStep, endWithOffset,
-                    extendedWindow, chunkedDRangeFunc, querySession, mutableRow), outputRvRange)
+                    extendedWindow, chunkedDRangeFunc, querySession, mutableRow, outputTsOffsetMs), outputRvRange)
         }
       // Iterator-based: Wrap long columns to yield a double value
       case _: RangeFunction[_] if valColType == ColumnType.LongColumn =>
@@ -141,7 +144,7 @@ final case class PeriodicSamplesMapper(startMs: Long,
             new SlidingWindowIterator(new LongToDoubleIterator(rv.rows()), startWithOffset, adjustedStep, endWithOffset,
               windowPlusPubInt,
               rangeFuncGen().asSlidingD, querySession.queryConfig, leftInclusiveWindow,
-              new TransientRow()), outputRvRange)
+              new TransientRow(), outputTsOffsetMs), outputRvRange)
         }
       case _: RangeFunction[_]   if valColType == ColumnType.HistogramColumn =>
         source.map { rv =>
@@ -150,7 +153,8 @@ final case class PeriodicSamplesMapper(startMs: Long,
             new SlidingWindowIterator(rv.rows(), startWithOffset, adjustedStep, endWithOffset, windowPlusPubInt,
               rangeFuncGen().asSlidingH,
               querySession.queryConfig, leftInclusiveWindow,
-              if (hasMaxMinCol) new TransientHistMaxMinRow() else new TransientHistRow()), outputRvRange)
+              if (hasMaxMinCol) new TransientHistMaxMinRow() else new TransientHistRow(),
+              outputTsOffsetMs), outputRvRange)
         }
       // Otherwise just feed in the double column
       case _: RangeFunction[_] =>
@@ -159,39 +163,10 @@ final case class PeriodicSamplesMapper(startMs: Long,
           IteratorBackedRangeVector(rv.key,
             new SlidingWindowIterator(rv.rows(), startWithOffset, adjustedStep, endWithOffset, windowPlusPubInt,
               rangeFuncGen().asSlidingD,
-              querySession.queryConfig, leftInclusiveWindow, new TransientRow()), outputRvRange)
+              querySession.queryConfig, leftInclusiveWindow, new TransientRow(), outputTsOffsetMs), outputRvRange)
         }
     }
 
-    // Adds offset to timestamp to generate output of offset function, since the time should be according to query
-    // time parameters
-    offsetMs.map(o => rvs.map { rv =>
-      new RangeVector {
-        override def key: RangeVectorKey = rv.key
-        override def rows(): RangeVectorCursor = rv.rows.mapRow { r =>
-          val updatedRow = r match {
-            case tr: TransientRow =>
-              val ur = new TransientRow()
-              ur.setLong(0, tr.getLong(0) + o)
-              ur.setDouble(1, tr.getDouble(1))
-              ur
-            case thmr: TransientHistMaxMinRow =>
-              val ur = new TransientHistMaxMinRow()
-              ur.setValues(thmr.getLong(0) + o, thmr.value)
-              ur.setDouble(2, thmr.getDouble(2))
-              ur.setDouble(3, thmr.getDouble(3))
-              ur
-            case thr: TransientHistRow =>
-              val ur = new TransientHistRow()
-              ur.setValues(thr.getLong(0) + o, thr.value)
-              ur
-            case _ => throw new IllegalArgumentException("Unsupported row type for offset handling")
-          }
-          updatedRow
-        }
-        override def outputRange: Option[RvRange] = outputRvRange
-      }
-    }).getOrElse(rvs)
   }
   //scalastyle:on
 
@@ -271,7 +246,9 @@ abstract class ChunkedWindowIterator[R <: MutableRowReader](
     end: Long,
     window: Long,
     rangeFunction: ChunkedRangeFunction[R],
-    querySession: QuerySession)
+    querySession: QuerySession,
+    // added to each emitted timestamp; non-zero when the query uses `offset`
+    outputTsOffsetMs: Long = 0L)
 extends WrappedCursor(rv.rows()) {
   require(step > 0, s"Adjusted step $step not > 0")
   // Lazily open the iterator and obtain the lock. This allows one thread to create the
@@ -335,6 +312,8 @@ extends WrappedCursor(rv.rows()) {
       }
     }
     rangeFunction.apply(rv.partition.schema, wit.curWindowStart, wit.curWindowEnd, sampleToEmit)
+    // All range functions emit the window end as the timestamp; shift it to query time when offset is used.
+    if (outputTsOffsetMs != 0L) sampleToEmit.setLong(0, wit.curWindowEnd + outputTsOffsetMs)
 
     if (!wit.hasMoreWindows) {
       // Release the shared lock and close the iterator, in case it also holds a lock.
@@ -350,16 +329,18 @@ class ChunkedWindowIteratorD(rv: RawDataRangeVector,
     rangeFunction: ChunkedRangeFunction[TransientRow],
     querySession: QuerySession,
     // put emitter here in constructor for faster access
-    var sampleToEmit: TransientRow = new TransientRow()) extends
-ChunkedWindowIterator[TransientRow](rv, start, step, end, window, rangeFunction, querySession)
+    var sampleToEmit: TransientRow = new TransientRow(),
+    outputTsOffsetMs: Long = 0L) extends
+ChunkedWindowIterator[TransientRow](rv, start, step, end, window, rangeFunction, querySession, outputTsOffsetMs)
 
 class ChunkedWindowIteratorH(rv: RawDataRangeVector,
     start: Long, step: Long, end: Long, window: Long,
     rangeFunction: ChunkedRangeFunction[TransientHistRow],
     querySession: QuerySession,
     // put emitter here in constructor for faster access
-    var sampleToEmit: TransientHistRow = new TransientHistRow()) extends
-ChunkedWindowIterator[TransientHistRow](rv, start, step, end, window, rangeFunction, querySession)
+    var sampleToEmit: TransientHistRow = new TransientHistRow(),
+    outputTsOffsetMs: Long = 0L) extends
+ChunkedWindowIterator[TransientHistRow](rv, start, step, end, window, rangeFunction, querySession, outputTsOffsetMs)
 
 class QueueBasedWindow[T <: MutableRowReader](q: IndexedArrayQueue[T]) extends Window[T] {
   def size: Int = q.size
@@ -381,7 +362,9 @@ class SlidingWindowIterator[T <: MutableRowReader](raw: RangeVectorCursor,
                             window: Long,
                             rangeFunction: RangeFunction[T],
                             queryConfig: QueryConfig,
-                            leftWindowInclusive : Boolean = false, rowReaderFactory: => T)
+                            leftWindowInclusive : Boolean = false, rowReaderFactory: => T,
+                            // added to each emitted timestamp; non-zero when the query uses `offset`
+                            outputTsOffsetMs: Long = 0L)
   extends RangeVectorCursor {
   require(step > 0, s"Adjusted step $step not > 0")
   private var curWindowEnd = start
@@ -439,6 +422,7 @@ class SlidingWindowIterator[T <: MutableRowReader](raw: RangeVectorCursor,
     }
     // apply function on window samples
     rangeFunction.apply(curWindowStart, curWindowEnd, windowSamples, sampleToEmit, queryConfig)
+    if (outputTsOffsetMs != 0L) sampleToEmit.setLong(0, curWindowEnd + outputTsOffsetMs)
     curWindowEnd = curWindowEnd + step
     sampleToEmit
   }
