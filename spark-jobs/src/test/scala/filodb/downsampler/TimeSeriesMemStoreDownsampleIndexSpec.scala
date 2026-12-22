@@ -253,4 +253,45 @@ class TimeSeriesMemStoreDownsampleIndexSpec extends AnyFunSpec with Matchers wit
     memStore.shutdown()
   }
 
+
+  it("should write only eligible partition keys to downsample store when allow/block filters are configured") {
+    rawColStore.truncate(datasetRef, 1).futureValue
+    downsampleRefs.foreach(dsRef => downsampleColStore.truncate(dsRef, 1).futureValue)
+
+    // allow Series 0-7 via regex, then block Series 3 via regex and Series 7 via the legacy equality map
+    val filteredConfig = ConfigFactory.parseString(
+      """
+        |downsampler {
+        |  allow-filter-groups = [ ["_metric_=~\"Series [0-7]\"", "some_tag=\"some_tag_value\""] ]
+        |  block-filter-groups = [ ["_metric_=~\"Series 3\""] ]
+        |  block-filters = [ { _metric_ = "Series 7" } ]
+        |}
+        |""".stripMargin).withFallback(testConfig)
+
+    val memStore = new TimeSeriesMemStore(filteredConfig, rawColStore, downsampleColStore, metaStore)
+    memStore.setup(datasetRef, schemas, 0, storeConfig, 1, downsampleConfig)
+
+    val stream = Observable.fromIterable(
+      groupedRecords(rawDataset, linearMultiSeries(), n = 1500)
+    ).executeWithModel(BatchedExecution(5))
+    memStore.startIngestion(datasetRef, 0, stream, s).futureValue
+
+    def pkMetricName(pkr: PartKeyRecord): String = {
+      val strPairs = schemas.part.binSchema.toStringPairs(pkr.partKey, UnsafeUtils.arayOffset)
+      strPairs.find(p => p._1 == "_metric_").get._2
+    }
+
+    // raw index is never filtered
+    val rawMetrics = rawColStore.scanPartKeys(datasetRef, 0).toListL.runToFuture.futureValue
+      .map(pkMetricName).toSet
+    rawMetrics shouldEqual (0 until 10).map(i => s"Series $i").toSet
+
+    val dsRef5m = downsampleRefs.find(_.dataset.contains("_ds_5")).get
+    val dsMetrics = downsampleColStore.scanPartKeys(dsRef5m, 0).toListL.runToFuture.futureValue
+      .map(pkMetricName).toSet
+    dsMetrics shouldEqual Set(0, 1, 2, 4, 5, 6).map(i => s"Series $i")
+
+    memStore.shutdown()
+  }
+
 }

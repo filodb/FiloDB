@@ -65,6 +65,9 @@ class TimeSeriesShardStats(dataset: DatasetRef, shardNum: Int) {
   val numDirtyDownsamplePartKeysFlushed = FilodbMetrics.counter(
     "memstore-downsample-index-num-dirty-keys-flushed", tags
   )
+  val numDirtyDownsamplePartKeysBlocked = FilodbMetrics.counter(
+    "memstore-downsample-index-num-dirty-keys-blocked", tags
+  )
   val indexRecoveryNumRecordsProcessed = FilodbMetrics.counter("memstore-index-recovery-partkeys-processed", tags)
   val indexPartkeyLookups = FilodbMetrics.counter("memstore-index-partkey-lookups", tags)
   val partkeyLabelScans = FilodbMetrics.counter("memstore-labels-partkeys-scanned", tags)

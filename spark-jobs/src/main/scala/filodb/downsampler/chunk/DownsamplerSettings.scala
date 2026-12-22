@@ -9,6 +9,7 @@ import net.ceedubs.ficus.Ficus._
 import org.apache.spark.sql.types._
 
 import filodb.coordinator.{FilodbSettings, NodeClusterActor}
+import filodb.core.downsample.DownsampleFilter
 import filodb.core.store.{IngestionConfig, StoreConfig}
 import filodb.downsampler.DownsamplerContext
 import filodb.downsampler.chunk.ExportConstants._
@@ -70,9 +71,11 @@ class DownsamplerSettings(conf: Config = ConfigFactory.empty()) extends Serializ
 
   @transient lazy val shouldSleepForMetricsFlush = downsamplerConfig.as[Boolean]("should-sleep-for-metrics-flush")
 
-  @transient lazy val allow = downsamplerConfig.as[Seq[Map[String, String]]]("allow-filters").map(_.toSeq)
-
-  @transient lazy val block = downsamplerConfig.as[Seq[Map[String, String]]]("block-filters").map(_.toSeq)
+  /**
+   * Combines legacy equality-only allow-filters/block-filters with PromQL-style
+   * allow-filter-groups/block-filter-groups. See DownsampleFilter.
+   */
+  @transient lazy val downsampleFilter = DownsampleFilter.fromConfig(downsamplerConfig)
 
   @transient lazy val trace = downsamplerConfig.as[Seq[Map[String, String]]]("trace-filters").map(_.toSeq)
 
@@ -168,16 +171,10 @@ class DownsamplerSettings(conf: Config = ConfigFactory.empty()) extends Serializ
 
   /**
    * Two conditions should satisfy for eligibility:
-   * (a) If allow list is nonEmpty partKey should match a filter in the allow list.
-   * (b) It should not match any filter in block
+   * (a) If allow list is nonEmpty partKey should match a filter group in the allow list.
+   * (b) It should not match any filter group in block
    */
-  def isEligibleForDownsample(pkPairs: Seq[(String, String)]): Boolean = {
-    if (allow.nonEmpty && !allow.exists(w => w.forall(pkPairs.contains))) {
-      false
-    } else {
-      block.forall(w => !w.forall(pkPairs.contains))
-    }
-  }
+  def isEligibleForDownsample(pkPairs: Seq[(String, String)]): Boolean = downsampleFilter.isEligible(pkPairs)
 
   def shouldTrace(pkPairs: Seq[(String, String)]): Boolean = {
     trace.exists(w => w.forall(pkPairs.contains))
