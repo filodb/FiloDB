@@ -10,6 +10,7 @@ import scala.concurrent.duration.{Duration, FiniteDuration}
 import com.datastax.driver.core.ConsistencyLevel
 import monix.reactive.Observable
 import org.apache.spark.sql.{DataFrame, Row}
+import org.apache.spark.util.LongAccumulator
 import spire.syntax.cfor._
 
 import filodb.cassandra.Util.toBuffer
@@ -18,7 +19,7 @@ import filodb.core.{DatasetRef, ErrorResponse, Instance}
 import filodb.core.binaryrecord2.{RecordBuilder, RecordSchema}
 import filodb.core.downsample._
 import filodb.core.memstore._
-import filodb.core.metadata.Schemas
+import filodb.core.metadata.{Schema, Schemas}
 import filodb.core.metrics.FilodbMetrics
 import filodb.core.store.{ChunkSet, ChunkSetInfo, ReadablePartition}
 import filodb.downsampler.{DownsamplerContext, Utils}
@@ -43,7 +44,8 @@ import filodb.query.exec.UnknownSchemaQueryErr
   */
 class BatchDownsampler(val settings: DownsamplerSettings,
                        userTimeStart: Long,
-                       userTimeEndExclusive: Long) extends Instance with Serializable {
+                       userTimeEndExclusive: Long,
+                       runStats: Option[PartitionRunStats] = None) extends Instance with Serializable {
 
   @transient lazy val numBatchesStarted = FilodbMetrics.counter("num-batches-started")
   @transient lazy val numBatchesCompleted = FilodbMetrics.counter("num-batches-completed")
@@ -56,6 +58,15 @@ class BatchDownsampler(val settings: DownsamplerSettings,
   @transient lazy val numPartitionsSkipped = FilodbMetrics.counter("num-partitions-skipped")
   @transient lazy val numRawChunksDownsampled = FilodbMetrics.counter("num-raw-chunks-downsampled")
   @transient lazy val numDownsampledChunksWritten = FilodbMetrics.counter("num-downsampled-chunks-written")
+
+  /**
+    * Counters are created lazily on first use, so a healthy job would never publish the failure counters and
+    * "failed > 0" alerts could not be set up ahead of time. Touching them with a zero increment makes sure
+    * they are registered (and reported as zero) as soon as a batch starts.
+    */
+  private[downsampler] def registerPartitionCounters(): Unit =
+    Seq(numPartitionsEncountered, numPartitionsCompleted, numPartitionsFailed, numPartitionsSkipped,
+        numPartitionsBlocked, numPartitionsNoDownsampleSchema).foreach(_.increment(0))
 
   @transient lazy val downsampleBatchLatency = FilodbMetrics.timeHistogram("downsample-batch-latency",
                                                                             TimeUnit.MILLISECONDS)
@@ -129,6 +140,7 @@ class BatchDownsampler(val settings: DownsamplerSettings,
       s"userTimeStart=${java.time.Instant.ofEpochMilli(userTimeStart)} " +
       s"userTimeEndExclusive=${java.time.Instant.ofEpochMilli(userTimeEndExclusive)}")
     numBatchesStarted.increment()
+    registerPartitionCounters()
     val startedAt = System.currentTimeMillis()
     val downsampledChunksToPersist = MMap[FiniteDuration, Iterator[ChunkSet]]()
     settings.downsampleResolutions.foreach { res =>
@@ -143,6 +155,7 @@ class BatchDownsampler(val settings: DownsamplerSettings,
     val dsRecordBuilder = new RecordBuilder(MemFactory.onHeapFactory)
     try {
       numPartitionsEncountered.increment(readablePartsBatch.length)
+      runStats.foreach(_.encountered.add(readablePartsBatch.length))
       readablePartsBatch.foreach { part =>
         val rawSchemaId = RecordSchema.schemaID(part.partKeyBytes, UnsafeUtils.arayOffset)
         val schema = schemas(rawSchemaId)
@@ -155,8 +168,10 @@ class BatchDownsampler(val settings: DownsamplerSettings,
                              downsampledChunksToPersist, dsRecordBuilder, shouldTrace)
               numPartitionsCompleted.increment()
             } catch { case e: Exception =>
-              DownsamplerContext.dsLogger.error(s"Error occurred when downsampling partition $pkPairs", e)
-              numPartitionsFailed.increment()
+              DownsamplerContext.dsLogger.error(s"Error occurred when downsampling partition $pkPairs " +
+                s"schema=${schema.name} schemaHash=${schema.schemaHash}", e)
+              numPartitionsFailed.increment(1, BatchDownsampler.failureAttributes(schema, e))
+              runStats.foreach(_.failed.add(1))
             }
           } else {
             DownsamplerContext.dsLogger.debug(s"Skipping blocked partition $pkPairs")
@@ -463,4 +478,30 @@ class BatchDownsampler(val settings: DownsamplerSettings,
       ()
     }
   }
+}
+
+/**
+  * Partition counts of a single downsampler run, aggregated from all executors into the driver via
+  * Spark accumulators. Metric counters are incremented inside executor JVMs and cannot be read by the driver.
+  * Counts can be over-reported if Spark re-executes tasks; they are meant for the run summary and alerting.
+  */
+case class PartitionRunStats(encountered: LongAccumulator, failed: LongAccumulator)
+
+object PartitionRunStats {
+  def register(spark: org.apache.spark.sql.SparkSession): PartitionRunStats =
+    PartitionRunStats(spark.sparkContext.longAccumulator("downsampler-partitions-encountered"),
+                      spark.sparkContext.longAccumulator("downsampler-partitions-failed"))
+}
+
+object BatchDownsampler {
+
+  /**
+    * Attributes added to the num-partitions-failed counter. They name the raw schema and the exception class,
+    * so that for example a raw schema missing from raw-schema-names is visible directly on the metric.
+    * Cardinality is bounded by (number of schemas) x (distinct exception classes), and is zero for a healthy job.
+    */
+  private[downsampler] def failureAttributes(schema: Schema, e: Throwable): Map[String, String] =
+    Map("schema" -> schema.name,
+        "schemaHash" -> schema.schemaHash.toString,
+        "exception" -> e.getClass.getName)
 }
