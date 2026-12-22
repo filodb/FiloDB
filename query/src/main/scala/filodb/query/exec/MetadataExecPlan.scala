@@ -228,15 +228,25 @@ final case class LabelNamesDistConcatExec(queryContext: QueryContext,
                                  querySession: QuerySession): Observable[RangeVector] = ???
 
   /**
-   * Pick first non empty result from child.
+   * Union of the label names of all children, without duplicates and in sorted order.
+   *
+   * Children are shards, partitions or clusters and can hold different label names, so the result
+   * must not depend on which child answers first. Empty children add nothing. If no child returns
+   * a label name, no range vector is returned.
    */
   override final def compose(childResponses: Observable[(QueryResult, Int)],
                         firstSchema: Task[ResultSchema],
                         querySession: QuerySession): Observable[RangeVector] = {
-    qLogger.debug(s"NonLeafMetadataExecPlan: Concatenating results")
-    childResponses.map(_._1.result)
-                  .filter(s => s.nonEmpty && s.head.numRows.getOrElse(1) > 0)
-                  .head.map(_.head)
+    qLogger.debug(s"NonLeafMetadataExecPlan: Merging label names of all children")
+    val labelsTask = childResponses.map(_._1.result).toListL.map { results =>
+      val labels = mutable.HashSet.empty[String]
+      results.foreach(_.foreach(rv => rv.rows().foreach(row => labels += row.getString(0))))
+      labels.toSeq.sorted
+    }
+    Observable.fromTask(labelsTask).filter(_.nonEmpty).map { labels =>
+      IteratorBackedRangeVector(new CustomRangeVectorKey(Map.empty),
+                                NoCloseCursor(StringArrayRowReader(labels)), None)
+    }
   }
 }
 
