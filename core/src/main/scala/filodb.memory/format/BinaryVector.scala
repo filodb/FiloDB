@@ -344,15 +344,18 @@ trait BinaryAppendableVector[@specialized(Int, Long, Double, Boolean) A] {
     if (!(need <= have)) VectorTooSmall(need, have) else Ack
 
   /**
-   * Bumps the length word in the vector header. Appendable vectors have a single writer (the shard's
-   * ingestion thread, or the flush encoder under blockHolder.synchronized), so no atomic RMW is needed.
-   * The store is a release (ordered) store: data bytes written before this call are visible to a
-   * concurrent reader that observes the new length. Avoiding a locked instruction also avoids x86 split
-   * locks when the header straddles a cache line, and the SIGBUS seen with CAS on unaligned addresses on arm64.
+   * Bumps the length word in the vector header. Each appendable vector has a single writer: the shard
+   * ingestion thread for write buffers, or the flush encoder for a new vector. So no atomic RMW is needed.
+   * Readers are protected without any ordering here:
+   *  - write-buffer appends run under chunkmapWithExclusive, and releasing that lock is a volatile store;
+   *  - encoded vectors are not visible until infoPut runs under the exclusive lock.
+   * Use a plain store, not putOrderedInt or getAndAddInt. The header can be unaligned (BlockMemFactory does
+   * not align, and DeltaDelta has an inner header at +20). On x86 a locked RMW on such an address is a
+   * split lock. On arm64 a store-release or CAS that crosses a 16-byte boundary faults (InternalError/SIGBUS).
    */
   @inline final def incNumBytes(inc: Int): Unit = {
     val newNumBytes = UnsafeUtils.unsafe.getInt(UnsafeUtils.ZeroPointer, addr) + inc
-    UnsafeUtils.unsafe.putOrderedInt(UnsafeUtils.ZeroPointer, addr, newNumBytes)
+    UnsafeUtils.unsafe.putInt(UnsafeUtils.ZeroPointer, addr, newNumBytes)
   }
 
   /**
