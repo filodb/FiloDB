@@ -70,6 +70,19 @@ class HistogramBucketFilterQuerySpec extends AnyFunSpec with Matchers with Scala
     Seq[Any](startMs + n * stepMs, 50.0, 3.0, bv.LongHistogram(buckets, Array(1L, 2L, 3L)), "delta_latency", seriesTags)
   }
 
+  // OTel histogram schemas have extra min and max columns (after the histogram column). The planner rewrites the
+  // range function for such schemas, which must not break queries that extract a bucket from raw samples.
+  private def otelCumulativeHistData = (0 until numSamples).map { n =>
+    val i = n + 1
+    Seq(startMs + n * stepMs, 50.0 * i, 3.0 * i,
+        bv.LongHistogram(buckets, Array(1L * i, 2L * i, 3L * i)), 1.0, 9.0, "otel_cumul_latency", seriesTags)
+  }
+
+  private def otelDeltaHistData = (0 until numSamples).map { n =>
+    Seq(startMs + n * stepMs, 50.0, 3.0, bv.LongHistogram(buckets, Array(1L, 2L, 3L)), 1.0, 9.0,
+        "otel_delta_latency", seriesTags)
+  }
+
   private def records(schema: Schema, rows: Seq[Seq[Any]]): SomeData = {
     val builder = new RecordBuilder(MemFactory.onHeapFactory)
     rows.foreach { row =>
@@ -84,6 +97,8 @@ class HistogramBucketFilterQuerySpec extends AnyFunSpec with Matchers with Scala
     memStore.setup(dsRef, Schemas.global, 0, TestData.storeConf, 1)
     memStore.ingest(dsRef, 0, records(Schemas.promHistogram, cumulativeHistData))
     memStore.ingest(dsRef, 0, records(Schemas.deltaHistogram, deltaHistData))
+    memStore.ingest(dsRef, 0, records(Schemas.otelCumulativeHistogram, otelCumulativeHistData))
+    memStore.ingest(dsRef, 0, records(Schemas.otelDeltaHistogram, otelDeltaHistData))
     memStore.refreshIndexForTesting(dsRef)
   }
 
@@ -129,53 +144,72 @@ class HistogramBucketFilterQuerySpec extends AnyFunSpec with Matchers with Scala
     "le filter"       -> (metric => s"""${metric}_bucket{_ws_="demo",_ns_="testapp",le="34"}""")
   )
 
-  bucketSelectors.foreach { case (filterType, selectorFor) =>
-    describe(s"$filterType on delta histogram") {
-      val selector = selectorFor("delta_latency")
+  // prom histograms have no min/max columns. OTel histograms do, and the planner rewrites the range function for them.
+  private val histogramFamilies = Seq(
+    ("prom histogram", "delta_latency", "cumul_latency"),
+    ("otel histogram with min/max", "otel_delta_latency", "otel_cumul_latency")
+  )
 
-      it("should return the raw delta bucket value") {
-        assertValues(query(selector), 2.0)
+  histogramFamilies.foreach { case (family, deltaMetric, cumulMetric) =>
+    bucketSelectors.foreach { case (filterType, selectorFor) =>
+      describe(s"$family: $filterType on delta histogram") {
+        val selector = selectorFor(deltaMetric)
+
+        it("should return the raw delta bucket value") {
+          assertValues(query(selector), 2.0)
+        }
+
+        it("should compute rate using delta temporality") {
+          // window [t-1m, t] is inclusive on both ends, so it has 7 samples, each with delta of 2 => 14 / 60s
+          // If temporality were lost, the bucket would be treated as a cumulative counter that never increases => 0
+          val result = query(s"rate($selector[1m])")
+          assertValues(result, 14.0 / 60)
+          assertSame(result, query(s"""histogram_bucket(34, rate($deltaMetric{_ws_="demo",_ns_="testapp"}[1m]))"""))
+        }
+
+        it("should compute increase using delta temporality") {
+          val result = query(s"increase($selector[1m])")
+          assertValues(result, 14.0)
+          assertSame(result,
+                     query(s"""histogram_bucket(34, increase($deltaMetric{_ws_="demo",_ns_="testapp"}[1m]))"""))
+        }
       }
 
-      it("should compute rate using delta temporality") {
-        // window [t-1m, t] is inclusive on both ends, so it has 7 samples, each with delta of 2 => 14 / 60s
-        // If temporality were lost, the bucket would be treated as a cumulative counter that never increases => 0
-        val result = query(s"rate($selector[1m])")
-        assertValues(result, 14.0 / 60)
-        assertSame(result, query("""histogram_bucket(34, rate(delta_latency{_ws_="demo",_ns_="testapp"}[1m]))"""))
-      }
+      describe(s"$family: $filterType on cumulative histogram") {
+        val selector = selectorFor(cumulMetric)
 
-      it("should compute increase using delta temporality") {
-        val result = query(s"increase($selector[1m])")
-        assertValues(result, 14.0)
-        assertSame(result,
-                   query("""histogram_bucket(34, increase(delta_latency{_ws_="demo",_ns_="testapp"}[1m]))"""))
+        it("should return the raw cumulative bucket value") {
+          // value at time t is 2 * (sample number), with sample number = (t - start) / step + 1
+          val expected = (0 until numSteps).map { s => 2.0 * ((queryStartSec + s * 60 - startMs / 1000) / 10 + 1) }
+          assertSame(query(selector), expected)
+        }
+
+        it("should compute rate using cumulative temporality") {
+          // counter grows by 2 every 10s
+          // If treated as delta, the window's running totals would be summed instead => a much larger value
+          val result = query(s"rate($selector[1m])")
+          assertValues(result, 0.2)
+          assertSame(result, query(s"""histogram_bucket(34, rate($cumulMetric{_ws_="demo",_ns_="testapp"}[1m]))"""))
+        }
+
+        it("should compute increase using cumulative temporality") {
+          val result = query(s"increase($selector[1m])")
+          assertValues(result, 12.0)
+          assertSame(result,
+                     query(s"""histogram_bucket(34, increase($cumulMetric{_ws_="demo",_ns_="testapp"}[1m]))"""))
+        }
       }
     }
+  }
 
-    describe(s"$filterType on cumulative histogram") {
-      val selector = selectorFor("cumul_latency")
+  // The +Inf bucket is the total observation count of a cumulative histogram
+  describe("_bucket_=\"+Inf\" on otel cumulative histogram") {
+    val selector = """otel_cumul_latency{_ws_="demo",_ns_="testapp",_bucket_="+Inf"}"""
 
-      it("should return the raw cumulative bucket value") {
-        // value at time t is 2 * (sample number), with sample number = (t - start) / step + 1
-        val expected = (0 until numSteps).map { s => 2.0 * ((queryStartSec + s * 60 - startMs / 1000) / 10 + 1) }
-        assertSame(query(selector), expected)
-      }
-
-      it("should compute rate using cumulative temporality") {
-        // counter grows by 2 every 10s
-        // If treated as delta, the window's running totals would be summed instead => a much larger value
-        val result = query(s"rate($selector[1m])")
-        assertValues(result, 0.2)
-        assertSame(result, query("""histogram_bucket(34, rate(cumul_latency{_ws_="demo",_ns_="testapp"}[1m]))"""))
-      }
-
-      it("should compute increase using cumulative temporality") {
-        val result = query(s"increase($selector[1m])")
-        assertValues(result, 12.0)
-        assertSame(result,
-                   query("""histogram_bucket(34, increase(cumul_latency{_ws_="demo",_ns_="testapp"}[1m]))"""))
-      }
+    it("should compute rate and increase of the total count") {
+      // +Inf bucket grows by 3 every 10s
+      assertValues(query(s"rate($selector[1m])"), 0.3)
+      assertValues(query(s"increase($selector[1m])"), 18.0)
     }
   }
 }

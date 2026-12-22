@@ -10,6 +10,7 @@ import filodb.core.metadata.{Column, Schema, Schemas}
 import filodb.core.query.{QueryContext, QuerySession, ResultSchema}
 import filodb.core.store._
 import filodb.query.AggregationOperator.HistogramAvg
+import filodb.query.InstantFunctionId
 import filodb.query.Query
 import filodb.query.Query.qLogger
 import filodb.query.exec.rangefn.RangeFunction
@@ -89,11 +90,23 @@ object SelectRawPartitionsExec extends {
     }
   }
 
-  // Replacing range functions for otel max-min histograms
+  /**
+   * True if a histogram bucket is extracted from the raw samples before the periodic samples mapper runs.
+   * This is what the `_bucket_` selector does. The samples are plain doubles from then on.
+   */
+  def bucketExtractedBeforePeriodicSamples(transformers: Seq[RangeVectorTransformer]): Boolean =
+    transformers.takeWhile(!_.isInstanceOf[PeriodicSamplesMapper]).exists {
+      case f: InstantVectorFunctionMapper => f.function == InstantFunctionId.HistogramBucket
+      case _                              => false
+    }
+
+  // Replacing range functions for otel max-min histograms.
+  // The max-min range functions need the whole histogram, so keep the range function if a bucket was already
+  // extracted from the raw samples. The max and min values are not part of the output in that case.
   def newXFormersForHistMaxMin(schema: Schema,
                                colIDs: Seq[Types.ColumnId],
                                transformers: Seq[RangeVectorTransformer]): Seq[RangeVectorTransformer] = {
-    if (histMaxMinColumns(schema, colIDs)) {
+    if (histMaxMinColumns(schema, colIDs) && !bucketExtractedBeforePeriodicSamples(transformers)) {
       // Histogram with max and min column present.  Check for range functions and change if needed
       val origFunc = findFirstRangeFunction(transformers)
       val newFunc = RangeFunction.histMaxMinRangeFunction(origFunc)
