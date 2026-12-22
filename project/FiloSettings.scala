@@ -262,6 +262,9 @@ object FiloSettings {
       ShadeRule.rename("com.google.common.**" -> "filodb.com.google.common.@1").inAll,
       ShadeRule.rename("org.apache.http.**" -> "filodb.org.apache.http.@1").inAll
     ),
+    // Lucene doesn't officially support fat JARs; they require Multi-Release: true, which is lost because we
+    // discard dependency manifests: https://github.com/apache/lucene/issues/12307#issuecomment-1552710207
+    assembly / packageOptions += Package.ManifestAttributes("Multi-Release" -> "true"),
     assembly / test := {} //noisy for end-user since the jar is not available and user needs to build the project locally
   )
 
