@@ -89,11 +89,27 @@ object SelectRawPartitionsExec extends {
     }
   }
 
-  // Replacing range functions for otel max-min histograms
+  /**
+   * True if the samples that reach the first periodic samples mapper are still a histogram with max and min.
+   * Each transformer before that mapper gives the schema of its output, so this works for any transformer.
+   * For example, the `_bucket_` selector turns each histogram sample into a double before the range function.
+   */
+  def histMaxMinReachesRangeFunction(schema: Schema,
+                                     colIDs: Seq[Types.ColumnId],
+                                     transformers: Seq[RangeVectorTransformer]): Boolean = {
+    val rawSchema = ResultSchema(schema.infosFromIDs(colIDs), 1, colIDs = colIDs)
+    transformers.takeWhile(!_.isInstanceOf[PeriodicSamplesMapper])
+      .foldLeft(rawSchema)((s, t) => t.schema(s))
+      .isHistMaxMin
+  }
+
+  // Replacing range functions for otel max-min histograms.
+  // The max-min range functions need the whole histogram with its max and min, so the range function is kept
+  // if the samples are no longer such a histogram when they reach it (for example after `_bucket_`).
   def newXFormersForHistMaxMin(schema: Schema,
                                colIDs: Seq[Types.ColumnId],
                                transformers: Seq[RangeVectorTransformer]): Seq[RangeVectorTransformer] = {
-    if (histMaxMinColumns(schema, colIDs)) {
+    if (histMaxMinReachesRangeFunction(schema, colIDs, transformers)) {
       // Histogram with max and min column present.  Check for range functions and change if needed
       val origFunc = findFirstRangeFunction(transformers)
       val newFunc = RangeFunction.histMaxMinRangeFunction(origFunc)

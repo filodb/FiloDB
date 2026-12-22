@@ -9,6 +9,7 @@ import org.scalatest.concurrent.ScalaFutures
 import filodb.core.metadata.Column.ColumnType
 import filodb.core.query._
 import filodb.memory.format.ZeroCopyUTF8String
+import filodb.query.InstantFunctionId
 import org.scalatest.funspec.AnyFunSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -185,4 +186,38 @@ class HistogramQuantileMapperSpec extends AnyFunSpec with Matchers with ScalaFut
     colIdsWithoutMinMax shouldEqual Seq(0, 4)
   }
 
+  it("histMaxMinReachesRangeFunction is true only if a max-min histogram reaches the first range function") {
+    val schema = histMaxMinDS.schema
+    val colIds = SelectRawPartitionsExec.addIDsForHistMaxMin(schema,
+      SelectRawPartitionsExec.getColumnIDs(schema, Seq(), Nil))
+    val psm = PeriodicSamplesMapper(100000L, 100000, 600000L, Some(300000L), Some(InternalRangeFunction.Rate))
+    val bucket = InstantVectorFunctionMapper(InstantFunctionId.HistogramBucket,
+                                             Seq(StaticFuncArgs(16.0, RangeParams(0, 0, 0))))
+    val quantile = InstantVectorFunctionMapper(InstantFunctionId.HistogramMaxQuantile,
+                                               Seq(StaticFuncArgs(0.99, RangeParams(0, 0, 0))))
+
+    // a range function directly on the raw histogram
+    SelectRawPartitionsExec.histMaxMinReachesRangeFunction(schema, colIds, Seq(psm)) shouldEqual true
+    // _bucket_ turns each raw sample into a double before the range function
+    SelectRawPartitionsExec.histMaxMinReachesRangeFunction(schema, colIds, Seq(bucket, psm)) shouldEqual false
+    // a bucket or quantile taken after the range function does not matter
+    SelectRawPartitionsExec.histMaxMinReachesRangeFunction(schema, colIds, Seq(psm, bucket)) shouldEqual true
+    SelectRawPartitionsExec.histMaxMinReachesRangeFunction(schema, colIds, Seq(psm, quantile)) shouldEqual true
+    // without the max and min columns
+    SelectRawPartitionsExec.histMaxMinReachesRangeFunction(histDataset.schema,
+      SelectRawPartitionsExec.getColumnIDs(histDataset.schema, Seq(), Nil), Seq(psm)) shouldEqual false
+  }
+
+  it("newXFormersForHistMaxMin keeps the range function after _bucket_ and replaces it otherwise") {
+    val schema = histMaxMinDS.schema
+    val colIds = SelectRawPartitionsExec.addIDsForHistMaxMin(schema,
+      SelectRawPartitionsExec.getColumnIDs(schema, Seq(), Nil))
+    val psm = PeriodicSamplesMapper(100000L, 100000, 600000L, Some(300000L), Some(InternalRangeFunction.Rate))
+    val bucket = InstantVectorFunctionMapper(InstantFunctionId.HistogramBucket,
+                                             Seq(StaticFuncArgs(16.0, RangeParams(0, 0, 0))))
+
+    SelectRawPartitionsExec.newXFormersForHistMaxMin(schema, colIds, Seq(psm)) shouldEqual
+      Seq(psm.copy(functionId = Some(InternalRangeFunction.RateAndMinMaxOverTime)))
+    SelectRawPartitionsExec.newXFormersForHistMaxMin(schema, colIds, Seq(bucket, psm)) shouldEqual Seq(bucket, psm)
+  }
 }
