@@ -1638,7 +1638,7 @@ class MultiPartitionPlanner(val partitionLocationProvider: PartitionLocationProv
     val timeRange = TimeRange(queryParams.startSecs * 1000, queryParams.endSecs * 1000)
     // Filter values are quoted, as in the /v2/label/ params.
     val filter = lp.filters
-      .map(f => f.column + f.filter.operatorString + "\"" + f.filter.valuesStrings.head + "\"")
+      .map(f => f.column + f.filter.operatorString + PlannerUtil.quoteFilterValue(f.filter.valuesStrings.head.toString))
       .mkString(",")
     val urlParams = lp.params + ("filter" -> filter)
     val remoteExecs = resolveMetadataPartitions(lp, queryParams)

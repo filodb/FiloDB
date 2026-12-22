@@ -103,4 +103,35 @@ class PlannerUtilSpec  extends AnyFunSpec with Matchers {
     PlannerUtil.replaceLastBucketOccurenceStringFromMetricName("testbucket") shouldEqual "testbucket"
     PlannerUtil.replaceLastBucketOccurenceStringFromMetricName("testBucket_bucket") shouldEqual "testBucket"
   }
+
+  it ("should quote filter values so the remote parses them back unchanged") {
+    val values = Seq("plain", "Queue Depth", "\"Queue Depth\"", "x\"y", "app\\.prod", "C:\\temp\\", "a,b", "")
+    values.foreach { v =>
+      Parser.parseLabelValueFilter("l=" + quoteFilterValue(v)).map(_.value) shouldEqual Seq(v)
+    }
+    quoteFilterValue("\"Queue Depth\"") shouldEqual "\"\\\"Queue Depth\\\"\""
+    quoteFilterValue("app\\.prod") shouldEqual "\"app\\\\.prod\""
+  }
+
+  it ("should send v2 label values filters that the remote parses to the same filters") {
+    val filter = "_ws_=\"ase\",_ns_=~\"app\\\\.prod\",hbl_metric=\"\\\"Queue Depth\\\"\",a=\"x,y\""
+    val lp = Parser.labelValuesQueryToLogicalPlan(Seq("hbl_pf"), Some(filter), TimeStepParams(1000, 1, 2000))
+      .asInstanceOf[filodb.query.LabelValues]
+    val params = getLabelValuesUrlParams(lp, filodb.query.PromQlQueryParams("", 1000, 1, 2000,
+      Some("/api/v2/label/values")))
+
+    params("filter") shouldEqual filter
+    val remote = Parser.labelValuesQueryToLogicalPlan(Seq("hbl_pf"), Some(params("filter")),
+      TimeStepParams(1000, 1, 2000)).asInstanceOf[filodb.query.LabelValues]
+    remote.filters shouldEqual lp.filters
+  }
+
+  it ("should keep v1 label values filters unquoted") {
+    val lp = Parser.labelValuesQueryToLogicalPlan(Seq("hbl_pf"), Some("_ws_=\"ase\",_ns_=\"app\""),
+      TimeStepParams(1000, 1, 2000)).asInstanceOf[filodb.query.LabelValues]
+    val params = getLabelValuesUrlParams(lp, filodb.query.PromQlQueryParams("", 1000, 1, 2000,
+      Some("/api/v1/label/hbl_pf/values")))
+
+    params("filter") shouldEqual "_ws_=ase,_ns_=app"
+  }
 }

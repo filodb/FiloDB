@@ -679,15 +679,22 @@ object PlannerUtil extends StrictLogging {
    * Returns URL params for label values which is used to create Metadata remote exec plan
    */
    def getLabelValuesUrlParams(lp: LabelValues, queryParams: PromQlQueryParams): Map[String, String] = {
-     val quote = queryParams.remoteQueryPath match {
-       case Some(s) if s.contains("""/v2/label/""") => """""""
-       case _ => ""
-     }
-    // Filter value should be enclosed in quotes for label values v2 endpoint
-    val filters = lp.filters.map{ f => s"""${f.column}${f.filter.operatorString}$quote${f.filter.valuesStrings.
-      head}$quote"""}.mkString(",")
+    // Filter values are quoted for the label values v2 endpoint and bare for v1.
+    val quoted = queryParams.remoteQueryPath.exists(_.contains("/v2/label/"))
+    val filters = lp.filters.map { f =>
+      val value = f.filter.valuesStrings.head.toString
+      f.column + f.filter.operatorString + (if (quoted) quoteFilterValue(value) else value)
+    }.mkString(",")
     Map("filter" -> filters, "labels" -> lp.labelNames.mkString(","))
   }
+
+  /**
+   * Quotes a value for a remote `filter` param, which the remote parses as a PromQL string
+   * (ParserUtil.dequote). An unescaped `"` ends the value early, so `"x"` arrived as `""x""`;
+   * an unescaped `\` is read as an escape, so the regex `a\.b` arrived as `a.b`.
+   */
+  def quoteFilterValue(value: String): String =
+    "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
 
   /**
