@@ -77,6 +77,24 @@ class PeriodicSamplesMapperSpec extends AnyFunSpec with Matchers with ScalaFutur
     outSchema.fixedVectorLen shouldEqual Some(6)
   }
 
+  it("should shift output timestamps by offset identically on chunked and sliding window paths") {
+    // windows are evaluated over [t - 100, t]; output timestamps must be reported as t + 100 (query time)
+    val expectedResults = List(100100L -> 100d,
+      200100L -> 460d,
+      300100L -> 200d
+    )
+    Seq(true, false).foreach { rawSource =>
+      val mapper = exec.PeriodicSamplesMapper(100100L, 100000, 600100L, Some(100000),
+        Some(InternalRangeFunction.SumOverTime), false, Nil, Some(100), rawSource = rawSource)
+      val resultObs = mapper(Observable.fromIterable(Seq(rv)), querySession, 1000, resultSchema, Nil)
+      val resultRows = resultObs.toListL.runToFuture.futureValue.map(_.rows().map
+      (r => (r.getLong(0), r.getDouble(1))).filter(!_._2.isNaN).toList)
+      withClue(s"rawSource=$rawSource") {
+        resultRows shouldEqual List(expectedResults)
+      }
+    }
+  }
+
   it("should work with offset for HistogramMaxMin") {
     val expected: List[(Long, Map[Double, Double])] = List(
       100100L -> Map(2.0 -> 1.0, 4.0 -> 2.0, 8.0 -> 3.0, 16.0 -> 3.0),
