@@ -115,8 +115,10 @@ final case class TsCardReduceExec(queryContext: QueryContext,
     // Ties broken by shortTerm, then group name, so the output order is deterministic.
     val ranked = groups.sortBy { case (group, counts) => (-counts.active, -counts.shortTerm, group.toString) }
     val (kept, dropped) = ranked.splitAt(resultSize)
+    // Sum the dropped groups (and child overflow rows) into one overflow row per dataset.
     val overflow = (childOverflow ++ dropped)
-      .groupMapReduce { case (group, _) => overflowGroupOf(group) } { case (_, counts) => counts } (_.add(_))
+      .groupBy { case (group, _) => overflowGroupOf(group) }
+      .map { case (overflowGroup, rows) => overflowGroup -> rows.map(_._2).reduce(_.add(_)) }
     kept ++ overflow.toSeq.sortBy(_._1.toString)
   }
 
