@@ -7,7 +7,7 @@ import monix.reactive.Observable
 
 import filodb.core.{DataDropped, DatasetRef, Response, Success}
 import filodb.core.binaryrecord2.RecordBuilder
-import filodb.core.downsample.DownsampleConfig
+import filodb.core.downsample.{DownsampleConfig, DownsampleFilter}
 import filodb.core.memstore.ratelimit.QuotaSource
 import filodb.core.metadata.Schemas
 import filodb.core.store.{ColumnStore, MetaStore, PartKeyRecord, StoreConfig}
@@ -44,33 +44,43 @@ class DownsamplableOnDemandPagingShard (
   val downsampleTTLSeconds = downsampleConfig.ttls.last.toSeconds //ttlByResolution(highestDSResolution),
   val dsDatasetRef = downsampleConfig.downsampleDatasetRefs(ref.dataset).last
 
+  // Same allow/block filters used by the chunk and index downsampler jobs, so that the downsample index
+  // written here only contains series that the chunk downsampler will actually produce data for.
+  val downsampleFilter: DownsampleFilter =
+    if (filodbConfig.hasPath("downsampler")) DownsampleFilter.fromConfig(filodbConfig.getConfig("downsampler"))
+    else DownsampleFilter.NoOp
+
+  private[memstore] def isEligibleForDownsample(p: TimeSeriesPartition): Boolean = {
+    // reads only the labels referenced by the filters, not the full label set
+    downsampleFilter.isEligible(p.schema.partKeySchema, p.partKeyBase, p.partKeyOffset)
+  }
+
   import FiloSchedulers._
 
   override def writeDirtyPartKeys(flushGroup: FlushGroup): Future[Response] = {
     val rawResponse : Future[Response] = super.writeDirtyPartKeys(flushGroup)
+    var numEligible = 0
+    var numBlocked = 0
     val partKeyRecords: Iterator[filodb.core.store.PartKeyRecord] =
       InMemPartitionIterator2(flushGroup.dirtyPartsToFlush)
+        .filter { p =>
+          val eligible = isEligibleForDownsample(p)
+          if (eligible) numEligible += 1 else numBlocked += 1
+          eligible
+        }
         .map(toPartKeyRecord)
-        .flatMap(
-          rawPartKeyRecord => {
-            val dsPartKey : Option[Array[Byte]] = RecordBuilder.buildDownsamplePartKey(
-              rawPartKeyRecord.partKey, schemas
-            )
-            val partKeyRecord = dsPartKey.map(k =>
-              PartKeyRecord(k, rawPartKeyRecord.startTime, rawPartKeyRecord.endTime, rawPartKeyRecord.shard)
-            )
-            partKeyRecord
-          }
-        )
+        .flatMap(toDownsamplePartKeyRecord)
     assertThreadName(IOSchedName)
     val updateHour = System.currentTimeMillis() / 1000 / 60 / 60
     val downsampleResponse : Future[Response] = downsampleStore.writePartKeys(
       dsDatasetRef, shardNum, Observable.fromIteratorUnsafe(partKeyRecords), downsampleTTLSeconds, updateHour, false
     ).map { resp =>
+      // counters are complete here since writePartKeys has fully consumed the iterator
       if (flushGroup.dirtyPartsToFlush.length > 0) {
-        logger.info(s"Finished flush of partKeys to downsample numPartKeys=${flushGroup.dirtyPartsToFlush.length}" +
-          s" resp=$resp for dataset=$ref shard=$shardNum")
-        shardStats.numDirtyDownsamplePartKeysFlushed.increment(flushGroup.dirtyPartsToFlush.length)
+        logger.info(s"Finished flush of partKeys to downsample numPartKeys=$numEligible " +
+          s"numBlocked=$numBlocked resp=$resp for dataset=$ref shard=$shardNum")
+        shardStats.numDirtyDownsamplePartKeysFlushed.increment(numEligible)
+        shardStats.numDirtyDownsamplePartKeysBlocked.increment(numBlocked)
       }
       resp
     }.recover { case e =>
@@ -78,16 +88,19 @@ class DownsamplableOnDemandPagingShard (
         "should have not reached this state", e)
       DataDropped
     }
-    val both = Seq(rawResponse, downsampleResponse) //    val both = Seq(downsampleResponse)
-    val f : Future[Seq[Response]] = Future.sequence(both)
-    val resultingFuture : Future[Response] = f.map{
-      results : Seq[Response] => results.foldLeft[Response](Success) { (acc, next) => Success
-        if (acc != Success) acc
-        else if (next != Success) next
-        else Success
-      }
+    combineResponses(rawResponse, downsampleResponse)
+  }
+
+  private def toDownsamplePartKeyRecord(rawPartKeyRecord: PartKeyRecord): Option[PartKeyRecord] = {
+    RecordBuilder.buildDownsamplePartKey(rawPartKeyRecord.partKey, schemas).map { k =>
+      PartKeyRecord(k, rawPartKeyRecord.startTime, rawPartKeyRecord.endTime, rawPartKeyRecord.shard)
     }
-    import scala.concurrent.duration._
-    resultingFuture
+  }
+
+  // Returns the first non-Success response, else Success
+  private def combineResponses(responses: Future[Response]*): Future[Response] = {
+    Future.sequence(responses).map { results =>
+      results.find(_ != Success).getOrElse(Success)
+    }
   }
 }

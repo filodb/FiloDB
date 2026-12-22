@@ -348,6 +348,34 @@ final class RecordSchema(val columns: Seq[ColumnInfo],
   }
 
   /**
+   * Reads the values of only the requested labels into `out`, which is aligned with `labels`. Labels absent
+   * from the record are left as null; callers must null out `out` before reuse.
+   * Unlike toStringPairs/colValues, map keys are compared as raw UTF8 bytes, so the only objects allocated
+   * are the Strings for selected values. Covers the same columns as toStringPairs except BinaryRecord
+   * and Histogram columns, which do not occur in partition keys.
+   */
+  def selectedLabelValues(base: Any, offset: Long, labels: SelectedLabels, out: Array[String]): Unit = {
+    import Column.ColumnType._
+    var i = 0
+    while (i < columnTypes.length) {
+      columnTypes(i) match {
+        case MapColumn => consumeMapItems(base, offset, i, new SelectedLabelsMapItemConsumer(labels, out))
+        case BinaryRecordColumn | HistogramColumn => // not part of partition keys
+        case colType =>
+          val idx = labels.indexOf(colNames(i))
+          if (idx >= 0) out(idx) = colType match {
+            case StringColumn                 => asJavaString(base, offset, i)
+            case IntColumn                    => getInt(base, offset, i).toString
+            case LongColumn | TimestampColumn => getLong(base, offset, i).toString
+            case DoubleColumn                 => getDouble(base, offset, i).toString
+            case _                            => out(idx)
+          }
+      }
+      i += 1
+    }
+  }
+
+  /**
    * Iterates through each key/value pair of a MapColumn field without any object allocations.
    * How is this done?  By calling the consumer for each pair and directly passing the base and offset.
    * The consumer would use the UTF8StringMedium object to work with the UTF8String blobs.
@@ -489,6 +517,43 @@ class SelectColsMapItemConsumer(cols: Seq[String], buf: ArrayBuffer[String]) ext
   def consume(keyBase: Any, keyOffset: Long, valueBase: Any, valueOffset: Long, index: Int): Unit = {
     val key = UTF8StringShort.toString(keyBase, keyOffset)
     if (cols.contains(key)) buf(cols.indexOf(key)) = UTF8StringMedium.toString(valueBase, valueOffset)
+  }
+}
+
+/**
+ * A set of label names to read with RecordSchema.selectedLabelValues. Names are pre-encoded as UTF8 so that
+ * map keys can be matched without allocating a String per key. Immutable and safe to share across threads.
+ */
+final class SelectedLabels(val names: Array[String]) {
+  private[binaryrecord2] val utf8Names: Array[Array[Byte]] =
+    names.map(_.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+
+  def size: Int = names.length
+
+  def indexOf(name: String): Int = names.indexOf(name)
+
+  /** Index of the label whose UTF8 bytes equal the UTF8StringShort at (keyBase, keyOffset), or -1 */
+  private[binaryrecord2] def indexOfUtf8Short(keyBase: Any, keyOffset: Long): Int = {
+    val keyLen = UTF8StringShort.numBytes(keyBase, keyOffset)
+    var found = -1
+    var i = 0
+    while (found < 0 && i < utf8Names.length) {
+      val name = utf8Names(i)
+      if (name.length == keyLen &&
+          UnsafeUtils.equate(keyBase, keyOffset + 1, name, UnsafeUtils.arayOffset, keyLen)) found = i
+      i += 1
+    }
+    found
+  }
+}
+
+/**
+ * A MapItemConsumer which materializes values only for the selected labels, matching keys without allocation
+ */
+final class SelectedLabelsMapItemConsumer(labels: SelectedLabels, out: Array[String]) extends MapItemConsumer {
+  def consume(keyBase: Any, keyOffset: Long, valueBase: Any, valueOffset: Long, index: Int): Unit = {
+    val idx = labels.indexOfUtf8Short(keyBase, keyOffset)
+    if (idx >= 0) out(idx) = UTF8StringMedium.toString(valueBase, valueOffset)
   }
 }
 
