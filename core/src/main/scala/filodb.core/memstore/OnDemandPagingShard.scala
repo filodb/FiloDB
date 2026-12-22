@@ -276,7 +276,7 @@ TimeSeriesShard(ref, schemas, storeConfig, numShards, quotaSource, shardNum, buf
       pagingMethods += pagingMethod
       logger.debug(s"Finished creating part for full odp. Now need to page partId=$pId chunkMethod=$pagingMethod")
       shardStats.partitionsRestored.increment()
-    }).executeOn(ingestSched).asyncBoundary
+    }).asyncBoundary
     // asyncBoundary above will cause subsequent map operations to run on designated scheduler for task or observable
     // as opposed to ingestSched
 
@@ -284,12 +284,13 @@ TimeSeriesShard(ref, schemas, storeConfig, numShards, quotaSource, shardNum, buf
   } else Task.eval(Nil)
 
   /**
-   * Creates a Task which is meant ONLY TO RUN ON INGESTION THREAD
+   * Creates a Task which runs ON THE INGESTION THREAD
    * to create TSPartitions for partIDs found in Lucene but not in in-memory data structures
-   * It runs in ingestion thread so it can correctly verify which ones to actually create or not
+   * It runs in ingestion thread so it can correctly verify which ones to actually create or not.
+   * It runs via runOnIngestThread since the query holds the shared eviction lock while it waits.
    */
   private def createODPPartitionsTask(partIDs: Buffer[Int], callback: (Int, Array[Byte]) => Unit):
-                                                                  Task[Seq[TimeSeriesPartition]] = Task.evalAsync {
+                                                                  Task[Seq[TimeSeriesPartition]] = runOnIngestThread {
     assertThreadName(IngestSchedName)
     require(partIDs.nonEmpty)
     partIDs.map { id =>
