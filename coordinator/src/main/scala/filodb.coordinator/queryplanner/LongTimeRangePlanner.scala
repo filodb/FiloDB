@@ -128,7 +128,12 @@ import filodb.query.exec._
       // clusters is quite complex and is not in scope now. We omit recent instants for which downsample
       // cluster may not have complete data
       val lastDownsampleSampleTime = latestDownsampleTimestampFn
-      val downsampleLp = if (endWithOffsetMs < lastDownsampleSampleTime) {
+      // If even the first instant is newer than the downsample horizon, no instant can be omitted: clamping the end
+      // below would leave start > end and the query would return nothing. Raw cannot serve it either, since its
+      // window start is before raw retention (SingleClusterPlanner drops such instants). So send the plan to the
+      // downsample cluster as is; it returns the data it has, which lacks only the most recent samples.
+      val downsampleLp = if (endWithOffsetMs < lastDownsampleSampleTime ||
+                             periodicSeriesPlan.startMs - minOffset > lastDownsampleSampleTime) {
         periodicSeriesPlan
       } else {
         // TODO: can be a bug, suppose start=end and this is a query like:
