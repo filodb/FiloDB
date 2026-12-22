@@ -92,6 +92,17 @@ class EvictionLockHeadroomStallSpec extends AnyFunSpec with Matchers with Before
     f
   }
 
+  it("should run runOnIngestThread work on the ingestion thread, and continue off it after asyncBoundary") {
+    // ODP partition creation relies on this: it must run on the ingestion thread, and the rest of the
+    // query must not. (assertThreadName is disabled in tests, so check the thread names directly.)
+    val (workThread, continuationThread) = shard.runOnIngestThread(Thread.currentThread().getName)
+      .asyncBoundary
+      .map(workThread => (workThread, Thread.currentThread().getName))
+      .runToFuture.futureValue
+    workThread should startWith (FiloSchedulers.IngestSchedName)
+    continuationThread should not startWith FiloSchedulers.IngestSchedName
+  }
+
   it("should let new queries acquire the shared lock while headroom eviction waits for the exclusive lock") {
     drainBlockStoreTo(targetFreePercent)
     val longRunningQuery = queryHoldingLock()
