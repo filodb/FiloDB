@@ -466,6 +466,44 @@ class RateFunctionsSpec extends RawDataWindowingSpec {
     it.next().getDouble(1) shouldEqual expected +- errorOk
   }
 
+  // Real samples from two short-lived series (2 samples in a 1h window) of a classic histogram: the le=8000 and
+  // +Inf buckets. With the zero-point limit applied before the extrapolation threshold, the lower bucket was
+  // extrapolated further than +Inf, producing increase(le=8000) > increase(+Inf).
+  it ("increase should keep classic histogram buckets monotonic for short-lived series") {
+    case class Case(windowEnd: Long, t1: Long, t2: Long, inf: (Double, Double), le8000: (Double, Double))
+    val cases = Seq(
+      Case(1797478492000L, 1797478046000L, 1797478057000L, (10d, 19d), (9d, 18d)),
+      Case(1797831292000L, 1797829406000L, 1797829429000L, (2d, 3d), (1d, 2d)))
+    cases.foreach { c =>
+      val windowStart = c.windowEnd - 3600000L
+      def increase(v: (Double, Double)): Double =
+        RateFunctions.extrapolatedRate(windowStart, c.windowEnd, 2, c.t1, v._1, c.t2, v._2,
+                                       isCounter = true, isRate = false)
+      val infIncrease = increase(c.inf)
+      val le8000Increase = increase(c.le8000)
+      // Both buckets increased by the same amount and are extrapolated by half a sample interval on each side
+      infIncrease shouldEqual (c.inf._2 - c.inf._1) * 2 +- errorOk
+      le8000Increase shouldEqual (c.le8000._2 - c.le8000._1) * 2 +- errorOk
+      infIncrease should be >= le8000Increase
+    }
+  }
+
+  it ("increase zero-point limit should only shorten extrapolation, never lengthen it") {
+    // First sample far from window start (>110% of sample interval), so extrapolation to start is capped at half
+    // a sample interval (5s). Zero point is 10s before the first sample, so it must not extend the extrapolation.
+    val windowStart = 0L
+    val windowEnd = 100000L
+    val result = RateFunctions.extrapolatedRate(windowStart, windowEnd, 2, 50000L, 10d, 60000L, 20d,
+                                                isCounter = true, isRate = false)
+    // sampledInterval=10s, start extrapolation=5s, end extrapolation=5s (40s away > 11s threshold)
+    result shouldEqual 10d * (10d + 5d + 5d) / 10d +- errorOk
+
+    // Zero point (2s before first sample) closer than half interval (5s): extrapolation limited to zero point
+    val limited = RateFunctions.extrapolatedRate(windowStart, windowEnd, 2, 50000L, 2d, 60000L, 12d,
+                                                 isCounter = true, isRate = false)
+    limited shouldEqual 10d * (10d + 2d + 5d) / 10d +- errorOk
+  }
+
   it ("delta should work when start and end are outside window") {
     val startTs = 8071950L
     val endTs =   8163070L
