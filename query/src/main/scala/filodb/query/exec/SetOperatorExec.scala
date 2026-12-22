@@ -372,33 +372,42 @@ final case class SetOperatorExec(queryContext: QueryContext,
  * Range vectors with the same labels are only expected when spread changes and the same time series comes from two
  * different shards, but many range vectors with different labels share a join key with a coarse on(...) or
  * ignoring(...). Labels are matched with a hash map rather than by scanning the group, which would be quadratic in
- * the group size. They are decoded only once a second range vector joins the group, since decoding all labels of a
- * binary record backed key is expensive.
+ * the group size. Most groups hold a single range vector, so the map is only created once a range vector with
+ * different labels joins the group, since decoding all labels of a binary record backed key is expensive.
+ * The map holds the range vectors themselves, in insertion order, to avoid boxing an index per entry.
  */
 private[exec] final class JoinKeyGroup {
-  private val rvs = new ArrayBuffer[RangeVector](1)
-  private var indexByLabels: mutable.HashMap[Map[Utf8Str, Utf8Str], Int] = _
+  // The only range vector in the group, until one with different labels joins it
+  private var single: Option[RangeVector] = None
+  private var byLabels: Option[mutable.LinkedHashMap[Map[Utf8Str, Utf8Str], RangeVector]] = None
 
   /**
    * Adds a range vector computed from the range vector already in the group with the same labels as `rv`, if any.
    * The computed range vector must have the same labels as `rv`.
    */
-  def upsert(rv: RangeVector)(compute: Option[RangeVector] => RangeVector): Unit = {
-    if (rvs.isEmpty) {
-      rvs += compute(None)
-    } else {
-      if (indexByLabels == null) { // scalastyle:ignore
-        indexByLabels = new mutable.HashMap[Map[Utf8Str, Utf8Str], Int]()
-        indexByLabels.put(rvs(0).key.labelValues, 0)
-      }
+  def upsert(rv: RangeVector)(compute: Option[RangeVector] => RangeVector): Unit = byLabels match {
+    case Some(map) =>
       val labels = rv.key.labelValues
-      indexByLabels.get(labels) match {
-        case Some(i) => rvs(i) = compute(Some(rvs(i)))
-        case None    => indexByLabels.put(labels, rvs.size)
-                        rvs += compute(None)
-      }
+      map.update(labels, compute(map.get(labels)))
+    case None => single match {
+      case None => single = Some(compute(None))
+      case Some(existing) =>
+        val labels = rv.key.labelValues
+        val existingLabels = existing.key.labelValues
+        if (labels == existingLabels) {
+          single = Some(compute(single))
+        } else {
+          val map = new mutable.LinkedHashMap[Map[Utf8Str, Utf8Str], RangeVector]()
+          map.put(existingLabels, existing)
+          map.put(labels, compute(None))
+          byLabels = Some(map)
+          single = None
+        }
     }
   }
 
-  def rangeVectors: Iterator[RangeVector] = rvs.iterator
+  def rangeVectors: Iterator[RangeVector] = byLabels match {
+    case Some(map) => map.valuesIterator
+    case None      => single.iterator
+  }
 }
