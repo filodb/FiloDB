@@ -77,11 +77,11 @@ final case class PartKeysDistConcatExec(queryContext: QueryContext,
                                         children: Seq[ExecPlan]) extends MetadataDistConcatExec
 
 /**
-  * Aggregates output from TsCardExec.
-  * All (group -> cardinalities) pairs are summed across children, then ranked by active
-  *   cardinality (descending; ties broken by shortTerm, then group). Only the top `resultSize`
-  *   groups are returned; the remaining groups (and any overflow groups reported by children)
-  *   are summed into one overflow group per dataset with prefix OVERFLOW_PREFIX, emitted last.
+  * Aggregates output from TsCardExec:
+  *   1. Merge: sum the counts for each group across all children.
+  *   2. Rank:  sort groups by active cardinality, highest first.
+  *   3. Limit: keep the top `resultSize` groups; sum the rest into one `_overflow_` group
+  *             per dataset, returned after the ranked groups.
   */
 final case class TsCardReduceExec(queryContext: QueryContext,
                                   dispatcher: PlanDispatcher,
@@ -91,41 +91,33 @@ final case class TsCardReduceExec(queryContext: QueryContext,
 
   override protected def args: String = ""
 
+  /** Step 1: adds every row of `rv` into `acc`, summing counts for groups already present. */
   private def mapFold(acc: mutable.HashMap[ZeroCopyUTF8String, CardCounts], rv: RangeVector):
       mutable.HashMap[ZeroCopyUTF8String, CardCounts] = {
     rv.rows().foreach{ r =>
       val data = RowData.fromRowReader(r)
-      acc.get(data.group) match {
-        case Some(counts) => acc.update(data.group, counts.add(data.counts))
-        case None => acc.update(data.group, data.counts)
-      }
+      acc.update(data.group, acc.get(data.group).fold(data.counts)(_.add(data.counts)))
     }
     acc
   }
 
-  private def datasetOf(group: ZeroCopyUTF8String): String = {
-    val groupArray = group.toString.split(TsCardExec.PREFIX_DELIM)
-    groupArray(groupArray.length - 1)
+  /** Maps a group ("ws,ns,...,dataset") to its dataset's overflow group ("_overflow_,dataset"). */
+  private def overflowGroupOf(group: ZeroCopyUTF8String): ZeroCopyUTF8String = {
+    val dataset = group.toString.split(PREFIX_DELIM).last
+    prefixToGroupWithDataset(CardinalityStore.OVERFLOW_PREFIX, dataset)
   }
 
-  private def isOverflowGroup(group: ZeroCopyUTF8String): Boolean =
-    group.toString.split(TsCardExec.PREFIX_DELIM).dropRight(1).toSeq == CardinalityStore.OVERFLOW_PREFIX
-
-  /**
-   * Ranks the aggregated groups by active cardinality, keeps the top `resultSize`, and
-   * folds everything else into per-dataset overflow groups (appended after the ranked groups).
-   */
-  private[exec] def topByActive(aggMap: collection.Map[ZeroCopyUTF8String, CardCounts]):
+  /** Steps 2 and 3: ranks the merged groups by active cardinality and applies the limit. */
+  private[exec] def topByActive(merged: collection.Map[ZeroCopyUTF8String, CardCounts]):
       Seq[(ZeroCopyUTF8String, CardCounts)] = {
-    val (overflowGroups, regularGroups) = aggMap.toSeq.partition { case (group, _) => isOverflowGroup(group) }
-    val ranked = regularGroups.sortBy { case (group, counts) => (-counts.active, -counts.shortTerm, group.toString) }
-    val (kept, dropped) = ranked.splitAt(math.max(resultSize, 0))
-    val overflow = mutable.LinkedHashMap[ZeroCopyUTF8String, CardCounts]()
-    (overflowGroups ++ dropped).foreach { case (group, counts) =>
-      val overflowGroup = prefixToGroupWithDataset(CardinalityStore.OVERFLOW_PREFIX, datasetOf(group))
-      overflow.update(overflowGroup, overflow.getOrElse(overflowGroup, CardCounts(0, 0, 0)).add(counts))
-    }
-    kept ++ overflow.toSeq.sortBy { case (group, counts) => (-counts.active, -counts.shortTerm, group.toString) }
+    // Overflow rows reported by children are never ranked; they always go to the overflow bucket.
+    val (childOverflow, groups) = merged.toSeq.partition { case (group, _) => overflowGroupOf(group) == group }
+    // Ties broken by shortTerm, then group name, so the output order is deterministic.
+    val ranked = groups.sortBy { case (group, counts) => (-counts.active, -counts.shortTerm, group.toString) }
+    val (kept, dropped) = ranked.splitAt(resultSize)
+    val overflow = (childOverflow ++ dropped)
+      .groupMapReduce { case (group, _) => overflowGroupOf(group) } { case (_, counts) => counts } (_.add(_))
+    kept ++ overflow.toSeq.sortBy(_._1.toString)
   }
 
   protected def composeStreaming(childResponses: Observable[(Observable[RangeVector], Int)],

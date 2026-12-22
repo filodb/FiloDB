@@ -577,8 +577,8 @@ class MetadataExecSpec extends AnyFunSpec with Matchers with ScalaFutures with B
     top2 shouldEqual Seq(
       g("ws", "b") -> CardCounts(50, 50, 60),
       g("ws", "d") -> CardCounts(10, 10, 30),
-      overflow -> CardCounts(16, 16, 125),       // c + a + child overflow
-      overflowOther -> CardCounts(2, 2, 2))
+      overflowOther -> CardCounts(2, 2, 2),
+      overflow -> CardCounts(16, 16, 125))       // c + a + child overflow
   }
 
   it("should respect execPlanLeafSamples limit in LabelCardinalityExec") {
