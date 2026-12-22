@@ -212,6 +212,22 @@ class PlannerHierarchySpec extends AnyFunSpec with Matchers with PlanValidationS
     validatePlan(execPlan, expected)
   }
 
+  // Uses the real raw/downsample SingleClusterPlanners (raw retention 7d, downsample lag 6h). The mock planners in
+  // LongTimeRangePlannerSpec cannot catch the raw planner dropping an instant whose window starts before retention.
+  it("should serve a [7d] instant query newer than the downsample horizon from the downsample cluster, " +
+    "not an empty result") {
+    val instant = now / 1000 - 3.hours.toSeconds
+    val lp = Parser.queryRangeToLogicalPlan("""last_over_time(foo{_ws_="demo",_ns_="localNs"}[7d])""",
+      TimeStepParams(instant, 0, instant), Antlr)
+    val execPlan = longTermPlanner.materialize(lp, QueryContext(origQueryParams = queryParams))
+
+    execPlan.isInstanceOf[EmptyResultExec] shouldEqual false
+    val tree = execPlan.printTree()
+    tree should include ("MultiSchemaPartitionsExec")
+    tree should include (",downsample)")
+    tree should not include (",raw)")
+  }
+
   it("Plan with unary expression should be equals to its binary counterpart.") {
     val lp = Parser.queryRangeToLogicalPlan(
       """-foo{_ws_="demo",_ns_="localNs"} > -1""",

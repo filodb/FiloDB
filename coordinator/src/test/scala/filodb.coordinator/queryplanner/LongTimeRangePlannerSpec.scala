@@ -277,35 +277,30 @@ class LongTimeRangePlannerSpec extends AnyFunSpec with Matchers with PlanValidat
 
   // Timeline for the tests below: raw retention is 10m, downsample lags "now" by 4m. A 20m lookback therefore
   // reaches past earliestRawTime (so the query is a long lookback query), and an instant newer than
-  // latestDownsampleTime cannot be served by the downsample cluster at all.
-  it("should not send a long lookback instant query newer than the downsample horizon to downsample with " +
-    "start > end") {
+  // latestDownsampleTime cannot be fully served by the downsample cluster. The raw cluster cannot serve it either
+  // (its window start is before raw retention), so the plan goes to downsample with its time range kept intact.
+  it("should send a long lookback instant query newer than the downsample horizon to downsample unchanged") {
     val instant = now/1000 - 2.minutes.toSeconds
     val logicalPlan = Parser.queryRangeToLogicalPlan("last_over_time(foo[20m])",
       TimeStepParams(instant, 0, instant)).asInstanceOf[PeriodicSeriesPlan]
     logicalPlan.startMs should be > latestDownsampleTime
 
     val ep = longTermPlanner.materialize(logicalPlan, QueryContext()).asInstanceOf[MockExecPlan]
-    val lp = ep.lp.asInstanceOf[PeriodicSeriesPlan]
-    // downsample has no data for this instant; it must never be handed an empty (start > end) time range
-    lp.startMs should be <= lp.endMs
-    // the newest data is only in the raw cluster, so the query must be answered from there, unchanged
-    ep.name shouldEqual "raw"
-    lp shouldEqual logicalPlan
+    ep.name shouldEqual "downsample"
+    // end must not be clamped to the downsample horizon, that would leave start > end and select nothing
+    ep.lp shouldEqual logicalPlan
   }
 
-  it("should not send a long lookback subquery with windowing newer than the downsample horizon to downsample " +
-    "with start > end") {
+  it("should send a long lookback subquery with windowing newer than the downsample horizon to downsample " +
+    "unchanged") {
     val instant = now/1000 - 2.minutes.toSeconds
     val logicalPlan = Parser.queryRangeToLogicalPlan("last_over_time(foo[20m:1m])",
       TimeStepParams(instant, 0, instant)).asInstanceOf[PeriodicSeriesPlan]
     logicalPlan.startMs should be > latestDownsampleTime
 
     val ep = longTermPlanner.materialize(logicalPlan, QueryContext()).asInstanceOf[MockExecPlan]
-    val lp = ep.lp.asInstanceOf[PeriodicSeriesPlan]
-    lp.startMs should be <= lp.endMs
-    ep.name shouldEqual "raw"
-    lp shouldEqual logicalPlan
+    ep.name shouldEqual "downsample"
+    ep.lp shouldEqual logicalPlan
   }
 
   it("should keep sending a long lookback instant query older than the downsample horizon to downsample " +
