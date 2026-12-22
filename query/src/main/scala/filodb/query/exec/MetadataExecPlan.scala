@@ -8,7 +8,7 @@ import monix.execution.Scheduler
 import monix.reactive.Observable
 import org.apache.datasketches.cpc.{CpcSketch, CpcUnion}
 
-import filodb.core.{DatasetRef, GlobalConfig}
+import filodb.core.DatasetRef
 import filodb.core.binaryrecord2.{BinaryRecordRowReader, MapItemConsumer}
 import filodb.core.memstore.{TimeSeriesMemStore, TimeSeriesStore}
 import filodb.core.memstore.ratelimit.CardinalityStore
@@ -560,12 +560,9 @@ final case class LabelCardinalityExec(queryContext: QueryContext,
 final case object TsCardExec {
   import filodb.core.memstore.ratelimit.CardinalityStore
 
-  // Results from TsCardReduceExec are clipped to this size. Configurable via
-  // `filodb.ts-cardinality-max-result-size`; falls back to the per-shard scan cap if unset.
-  val MAX_RESULT_SIZE: Int =
-    if (GlobalConfig.systemConfig.hasPath("filodb.ts-cardinality-max-result-size")) {
-      GlobalConfig.systemConfig.getInt("filodb.ts-cardinality-max-result-size")
-    } else CardinalityStore.MAX_RESULT_SIZE
+  // Results from TsCardReduceExec are clipped to this size; same cap as the per-shard scan.
+  // Configurable via `filodb.metering-max-result-size`.
+  val MAX_RESULT_SIZE: Int = CardinalityStore.MAX_RESULT_SIZE
 
   val PREFIX_DELIM = ","
 
