@@ -119,7 +119,10 @@ final case class SetOperatorExec(queryContext: QueryContext,
     }
 
     val result = new mutable.HashMap[Map[Utf8Str, Utf8Str], ArrayBuffer[RangeVector]]()
-    val rhsMap = new mutable.HashMap[Map[Utf8Str, Utf8Str], RangeVector]()
+    // All non-empty RHS range vectors per join key. Many RHS series may share a join key (e.g. when the RHS is not
+    // aggregated); per PromQL semantics an LHS sample is kept at a timestep if ANY matching RHS series has a sample
+    // at that timestep. They are combined (per LHS series) at join time below.
+    val rhsMap = new mutable.HashMap[Map[Utf8Str, Utf8Str], ArrayBuffer[RangeVector]]()
 
     val period = lhsRvs.headOption.flatMap(_.outputRange)
 
@@ -128,24 +131,56 @@ final case class SetOperatorExec(queryContext: QueryContext,
       // Don't add range vector if it contains no rows
       // TODO: isEmpty is expensive and iterates all the rows, we need a performant implementation, we may very well not
       //  keep this check and it will do less iterations in case where we dont have several empty Range vectors
-      if (!isEmpty(rv, rhsSchema)) {
-        // When spread changes, we need to account for multiple Range Vectors with same key coming from different shards
-        // Each of these range vectors would contain data for different time ranges
-        if (rhsMap.contains(jk)) {
-          val resVal = rhsMap(jk)
-          if (resVal.key.labelValues == rv.key.labelValues) {
-            rhsMap.put(jk, StitchRvsExec.stitch(rv, resVal, outputRvRange) )
-          } else {
-            // TODO: Is it ok to overwrite the rhs of multiple RVs match the joinKey
-            //  Consider the case where two Range vectors match the join key and one of them has a non NaN value while
-            //  while other one has a NaN value for a given time step and the one with a non NaN value is the final RV
-            //  in the map. When we run this logic
-            //    val res = if (rhsRow.getDouble(1).isNaN) Double.NaN else lhsRow.getDouble(1) the rhs is not NaN and
-            //  assuming LHS is non NaN too, we will have a result for that given timestep but one of trhe matching RHS
-            //  timeseries for that time is NaN. Test this case with prometheus and revisit
-            rhsMap.put(jk, rv)
+      if (!isEmpty(rv, rhsSchema)) rhsMap.getOrElseUpdate(jk, ArrayBuffer()).append(rv)
+    }
+
+    // For join keys with several RHS series, combine them ONCE into (timestamp, value) pairs where a timestamp has a
+    // non-NaN value if ANY of the series has one. (StitchRvsExec.merge is not suitable here: it yields NaN when more
+    // than one series has a value for the same timestamp, which is the common case for set operators.)
+    // Each LHS series then gets its own cursor over the combined data, as cursors are single use.
+    val combinedRhs = new mutable.HashMap[Map[Utf8Str, Utf8Str], Array[(Long, Double)]]()
+    def combineRhs(rvs: Iterable[RangeVector]): Array[(Long, Double)] = {
+      val combined = new java.util.TreeMap[java.lang.Long, java.lang.Double]()
+      rvs.foreach { rv =>
+        val rows = rv.rows()
+        try {
+          while (rows.hasNext) {
+            val row = rows.next()
+            val ts = row.getLong(0)
+            val v = row.getDouble(1)
+            val existing = combined.get(ts)
+            if (existing == null || (existing.isNaN && !v.isNaN)) combined.put(ts, v)
           }
-        } else rhsMap.put(jk, rv)
+        } finally rows.close()
+      }
+      val out = new Array[(Long, Double)](combined.size)
+      var i = 0
+      val it = combined.entrySet().iterator()
+      while (it.hasNext) {
+        val e = it.next()
+        out(i) = (e.getKey.longValue, e.getValue.doubleValue)
+        i += 1
+      }
+      out
+    }
+
+    def rhsRowsFor(jk: Map[Utf8Str, Utf8Str]): RangeVectorCursor = {
+      val rvs = rhsMap(jk)
+      if (rvs.size == 1) rvs.head.rows()
+      else {
+        val data = combinedRhs.getOrElseUpdate(jk, combineRhs(rvs))
+        new RangeVectorCursor {
+          private var idx = 0
+          private val cur = new TransientRow()
+          override def hasNext: Boolean = idx < data.length
+          override def next(): RowReader = {
+            val pair: (Long, Double) = data(idx)
+            idx += 1
+            cur.setValues(pair._1, pair._2)
+            cur
+          }
+          override def close(): Unit = {}
+        }
       }
     }
 
@@ -167,7 +202,7 @@ final case class SetOperatorExec(queryContext: QueryContext,
           }
         } else lhs
         val lhsRows = lhsStitched.rows()
-        val rhsRows = rhsMap(jk).rows()
+        val rhsRows = rhsRowsFor(jk)
 
         val rows: RangeVectorCursor = new RangeVectorCursor {
           val cur = new TransientRow()

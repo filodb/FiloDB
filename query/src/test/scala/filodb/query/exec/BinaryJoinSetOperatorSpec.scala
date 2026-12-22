@@ -1640,6 +1640,30 @@ class BinaryJoinSetOperatorSpec extends AnyFunSpec with Matchers with ScalaFutur
     }
   }
 
+  it("should perform A AND B when multiple RHS series match the same join key (not overwrite each other)") {
+    val exec = SetOperatorExec(QueryContext(), dummyDispatcher, Nil, Nil, BinaryOperator.LAND,
+      Some(Seq("onLabel")), Nil, "_metric_", None)
+
+    // Two LHS series share the join key, so the RHS must be readable more than once
+    val lhsRv = rangeVectors(List(
+      (Map("l".utf8 -> "a".utf8, "onLabel".utf8 -> "v1".utf8) -> Seq((10, 1.0), (20, 2.0), (30, 3.0))),
+      (Map("l".utf8 -> "b".utf8, "onLabel".utf8 -> "v1".utf8) -> Seq((10, 4.0), (20, 5.0), (30, 6.0)))
+    ))
+    // Two RHS series share the join key and have values at complementary timestamps
+    val rhsRv = rangeVectors(List(
+      (Map("r".utf8 -> "x".utf8, "onLabel".utf8 -> "v1".utf8) -> Seq((10, 1.0), (20, Double.NaN), (30, Double.NaN))),
+      (Map("r".utf8 -> "y".utf8, "onLabel".utf8 -> "v1".utf8) -> Seq((10, Double.NaN), (20, 1.0), (30, Double.NaN)))
+    ))
+
+    val map = exec.setOpAnd(lhsRv, rhsRv, resultSchema, querySession)
+      .map(rv => rv.key.labelValues -> rvRowsToListOfTuples(rv)).toMap
+    map.size shouldBe 2
+    assertListEquals(map(Map("l".utf8 -> "a".utf8, "onLabel".utf8 -> "v1".utf8)),
+      List((10, 1.0), (20, 2.0), (30, Double.NaN)))
+    assertListEquals(map(Map("l".utf8 -> "b".utf8, "onLabel".utf8 -> "v1".utf8)),
+      List((10, 4.0), (20, 5.0), (30, Double.NaN)))
+  }
+
   it("should perform A AND B when on is provided") {
     val exec = SetOperatorExec(QueryContext(), dummyDispatcher, Nil, Nil, BinaryOperator.LAND, Some(Seq("onLabel")), Nil, "_metric_", None)
 
