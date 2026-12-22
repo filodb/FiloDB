@@ -96,17 +96,10 @@ final case class BinaryJoinExec(queryContext: QueryContext,
   @transient private lazy val includeLabelsArr: Array[Utf8Str] = include.distinct.map(Utf8Str(_)).toArray
 
   private def oneSideRv(rv: RangeVector): OneSideRv = {
-    if (cardinality == Cardinality.OneToOne || includeLabelsArr.isEmpty) {
-      OneSideRv(rv, if (isMathOperator) metricColumnArr else Array.empty, Map.empty)
-    } else {
-      // decode only the include labels, once per "one" side range vector rather than once per match
-      val included = rv.key.selectLabels(includeLabelsArr, include = true)
-      val toDrop = ArrayBuffer.empty[Utf8Str]
-      if (isMathOperator) toDrop ++= metricColumnArr
-      toDrop ++= included.keys
-      // If label value is empty do not propagate to result and also delete from result
-      OneSideRv(rv, toDrop.toArray, included.filter(_._2.numBytes > 0))
-    }
+    val baseToDrop = if (isMathOperator) metricColumnArr else Array.empty[Utf8Str]
+    val includeLabels =
+      if (cardinality == Cardinality.OneToOne) Array.empty[Utf8Str] else includeLabelsArr
+    new OneSideRv(rv, includeLabels, baseToDrop)
   }
 
   protected def args: String = s"binaryOp=$binaryOp, on=$on, ignoring=$ignoring"
@@ -175,7 +168,7 @@ final case class BinaryJoinExec(queryContext: QueryContext,
               val rvDupe = dupe.rv
               if (rv.key.labelValues == rvDupe.key.labelValues) {
                 // same labels, so the include labels of the existing entry still apply
-                oneSideMap.put(jk, dupe.copy(rv = StitchRvsExec.stitch(rv, rvDupe, outputRvRange)))
+                oneSideMap.put(jk, dupe.withRv(StitchRvsExec.stitch(rv, rvDupe, outputRvRange)))
               } else {
                 throw new BadQueryException(s"Cardinality $cardinality was used, but many found instead of one " +
                   s"for $jk. ${rvDupe.key.labelValues} and ${rv.key.labelValues} were the violating keys on many side")
@@ -286,14 +279,34 @@ object BinaryJoinExec {
   /**
    * A range vector of the "one" side of the join.
    *
-   * @param includeToDrop labels to drop from the "many" side key when computing the result key: the metric name for
-   *                      math operators, and the group_left/group_right labels present on this range vector
-   * @param includeToAdd  group_left/group_right labels with non empty values on this range vector, to be added to
-   *                      the result key
+   * The include labels are decoded lazily, once per "one" side range vector on its first match rather than once per
+   * match, so that "one" side range vectors that never match anything pay nothing.
+   *
+   * @param includeLabels group_left/group_right labels; empty for one-to-one joins
+   * @param baseToDrop    labels to always drop from the "many" side key: the metric name for math operators
    */
-  private final case class OneSideRv(rv: RangeVector,
-                                     includeToDrop: Array[Utf8Str],
-                                     includeToAdd: Map[Utf8Str, Utf8Str])
+  private final class OneSideRv(val rv: RangeVector,
+                                includeLabels: Array[Utf8Str],
+                                baseToDrop: Array[Utf8Str]) {
+    private lazy val included: Map[Utf8Str, Utf8Str] =
+      if (includeLabels.isEmpty) Map.empty else rv.key.selectLabels(includeLabels, include = true)
+
+    /**
+     * Labels to drop from the "many" side key when computing the result key: the metric name for math operators,
+     * and the group_left/group_right labels present on this range vector
+     */
+    lazy val includeToDrop: Array[Utf8Str] =
+      if (included.isEmpty) baseToDrop else baseToDrop ++ included.keys
+
+    /**
+     * group_left/group_right labels with non empty values on this range vector, to be added to the result key.
+     * If label value is empty do not propagate to result and also delete from result.
+     */
+    lazy val includeToAdd: Map[Utf8Str, Utf8Str] = included.filter(_._2.numBytes > 0)
+
+    /** Same labels, so the include labels still apply; only called while building the map, before any match */
+    def withRv(newRv: RangeVector): OneSideRv = new OneSideRv(newRv, includeLabels, baseToDrop)
+  }
 
   private final case class ResultVal(resultRv: RangeVector, stitchedOtherSide: RangeVector)
 }
