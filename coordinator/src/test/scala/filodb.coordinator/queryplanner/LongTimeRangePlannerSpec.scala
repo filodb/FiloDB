@@ -425,6 +425,61 @@ class LongTimeRangePlannerSpec extends AnyFunSpec with Matchers with PlanValidat
     binaryJoinExec.rhs.head.isInstanceOf[StitchRvsExec] shouldEqual (true)
   }
 
+  describe("metadata queries") {
+    val filters = Seq(ColumnFilter("_ws_", Filter.Equals("demo")), ColumnFilter("_ns_", Filter.Equals("App-0")))
+    val recentStart = earliestRawTime + 1.minute.toMillis
+    val oldStart = earliestRawTime - 20.minutes.toMillis
+    val oldEnd = earliestRawTime - 1.minute.toMillis
+    def materialize(lp: LogicalPlan): ExecPlan =
+      longTermPlanner.materialize(lp, QueryContext(origQueryParams = promQlQueryParams.copy(promQl = "")))
+    def mock(ep: ExecPlan): MockExecPlan = ep.asInstanceOf[MockExecPlan]
+
+    it("should send label values within raw retention to the raw cluster") {
+      val lp = LabelValues(Seq("cluster"), filters, recentStart, now)
+      val ep = mock(materialize(lp))
+      ep.name shouldEqual "raw"
+      ep.lp shouldEqual lp
+    }
+
+    it("should send label values older than raw retention to the downsample cluster") {
+      val lp = LabelValues(Seq("cluster"), filters, oldStart, oldEnd)
+      val ep = mock(materialize(lp))
+      ep.name shouldEqual "downsample"
+      ep.lp shouldEqual lp
+    }
+
+    it("should send label values overlapping raw retention to both clusters and merge them") {
+      val lp = LabelValues(Seq("cluster"), filters, oldStart, now)
+      val ep = materialize(lp).asInstanceOf[LabelValuesDistConcatExec]
+      ep.dispatcher.isInstanceOf[InProcessPlanDispatcher] shouldEqual true
+      val Seq(raw, ds) = ep.children.map(mock)
+      raw.name shouldEqual "raw"
+      raw.lp shouldEqual lp.copy(startMs = earliestRawTime)
+      ds.name shouldEqual "downsample"
+      ds.lp shouldEqual lp.copy(endMs = earliestRawTime)
+    }
+
+    it("should send series and label names older than raw retention to the downsample cluster") {
+      Seq(SeriesKeysByFilters(filters, fetchFirstLastSampleTimes = false, oldStart, oldEnd),
+          LabelNames(filters, oldStart, oldEnd)).foreach { lp =>
+        val ep = mock(materialize(lp))
+        ep.name shouldEqual "downsample"
+        ep.lp shouldEqual lp
+      }
+    }
+
+    it("should send series and label names overlapping raw retention to the raw cluster") {
+      Seq(SeriesKeysByFilters(filters, fetchFirstLastSampleTimes = false, oldStart, now),
+          LabelNames(filters, oldStart, now),
+          SeriesKeysByFilters(filters, fetchFirstLastSampleTimes = false, recentStart, now),
+          LabelNames(filters, recentStart, now)).foreach { lp =>
+        val ep = mock(materialize(lp))
+        ep.name shouldEqual "raw"
+        ep.lp shouldEqual lp
+      }
+    }
+  }
+
   it("tsCardinality should span to both downsample and raw for version 2") {
     val logicalPlan = TsCardinalities(Seq("a","b"), 2, Seq("longtime-prometheus"))
 
