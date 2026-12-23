@@ -8,11 +8,12 @@ import org.scalatest.funspec.AnyFunSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.time.{Millis, Seconds, Span}
 
-import filodb.coordinator.{FilodbSettings, GrpcPlanDispatcher}
+import filodb.coordinator.{FilodbSettings, GrpcPlanDispatcher, ShardMapper}
 import filodb.coordinator.queryplanner.QueryPlanner
+import filodb.coordinator.v2.{ClusterGrpcService, LocalNodeIdentity}
 import filodb.core.MetricsTestData.timeseriesDatasetWithMetric
 import filodb.core.query._
-import filodb.grpc.GrpcCommonUtils
+import filodb.grpc.{ClusterServiceGrpc, GrpcClusterService, GrpcCommonUtils}
 import filodb.http.RecordingQueryCompletionListener.awaitExactlyOnce
 import filodb.query.{LogicalPlan, QueryResult}
 import filodb.query.exec._
@@ -43,7 +44,11 @@ class PromQLGrpcServerSpec extends AnyFunSpec with Matchers with BeforeAndAfterA
   }
 
   private val listener = new RecordingQueryCompletionListener
-  private val server = new PromQLGrpcServer(_ => new EmptyResultPlanner, settings, Scheduler.global, listener)
+  private val clusterService = new ClusterGrpcService(
+    LocalNodeIdentity("filodb-raw-tsdb1-0", Some(0), "tsdb1", "raw", "127.0.0.1:2552", 1L), 1, "127.0.0.1",
+    _ => new ShardMapper(4))
+  private val server = new PromQLGrpcServer(_ => new EmptyResultPlanner, settings, Scheduler.global, listener,
+    additionalServices = Seq(clusterService))
   server.start()
 
   override def afterAll(): Unit = {
@@ -119,6 +124,22 @@ class PromQLGrpcServerSpec extends AnyFunSpec with Matchers with BeforeAndAfterA
 
       awaitExactlyOnce(listener)
       listener.failOnNext shouldEqual false // the throwing callback did run
+    }
+  }
+
+  describe("PromQLGrpcServer - additional services") {
+
+    it("should serve the cluster service on the same port") {
+      val channel = GrpcCommonUtils.buildChannelFromEndpoint(s"localhost:$grpcPort")
+      try {
+        val response = ClusterServiceGrpc.newBlockingStub(channel)
+          .getShardMap(GrpcClusterService.GetShardMapRequest.newBuilder().setDataset("prometheus").build())
+        response.getDatasetFound shouldEqual true
+        response.getNumShards shouldEqual 4
+        response.getIdentity.getHostname shouldEqual "filodb-raw-tsdb1-0"
+      } finally {
+        channel.shutdownNow()
+      }
     }
   }
 }

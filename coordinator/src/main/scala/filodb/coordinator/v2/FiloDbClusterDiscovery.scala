@@ -1,6 +1,5 @@
 package filodb.coordinator.v2
 
-import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 
 import akka.actor.{ActorRef, ActorSystem}
@@ -35,19 +34,10 @@ class FiloDbClusterDiscovery(settings: FilodbSettings,
   // Metric to track per-node failures while scattering a cardinality scan
   val cardinalityScatterFailedCounter = FilodbMetrics.counter("cardinality-scatter-failed")
 
-  lazy val ordinalOfLocalhost: Int = {
-    if (settings.localhostOrdinal.isDefined) settings.localhostOrdinal.get
-    else {
-      val fullHostname = InetAddress.getLocalHost.getHostName
-      val hostName = if (fullHostname.contains(".")) fullHostname.substring(0, fullHostname.indexOf('.'))
-      else fullHostname
-
-      val pat = "-\\d+$".r
-      // extract ordinal at the end from hostname such as filodb-host-0, filodb-host-10
-      val ordinal = pat.findFirstIn(hostName).map(ordinal => -Integer.parseInt(ordinal))
-        .getOrElse(throw new IllegalArgumentException(s"hostname $hostName does not appear like a stateful sets host"))
-      ordinal
-    }
+  // localhost-ordinal if configured, else the ordinal at the end of a stateful set hostname such as filodb-host-10
+  lazy val ordinalOfLocalhost: Int = LocalNodeIdentity.ordinal(settings).getOrElse {
+    val hostName = LocalNodeIdentity.hostname(settings)
+    throw new IllegalArgumentException(s"hostname $hostName does not appear like a stateful sets host")
   }
 
   def shardsForOrdinal(ordinal: Int, numShards: Int): Seq[Int] = {

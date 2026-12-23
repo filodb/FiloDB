@@ -52,6 +52,30 @@ class FiloDbClusterDiscoverySpec extends AkkaSpec {
     }
   }
 
+  "Should derive the ordinal and shards of localhost from an emulated stateful set hostname" in {
+    val config = ConfigFactory.parseString(
+      """
+        |filodb.min-num-nodes-in-cluster = 2
+        |filodb.cluster-discovery.localhost-hostname = "filodb-local-p1-1.some.domain"
+        |""".stripMargin)
+
+    val disc = new FiloDbClusterDiscovery(new FilodbSettings(config), null, null)(null)
+    disc.ordinalOfLocalhost shouldEqual 1
+    disc.shardsForLocalhost(8) shouldEqual Seq(4, 5, 6, 7)
+  }
+
+  "Should fail for a hostname which does not look like a stateful set host" in {
+    val config = ConfigFactory.parseString(
+      """
+        |filodb.min-num-nodes-in-cluster = 2
+        |filodb.cluster-discovery.localhost-hostname = "my-laptop"
+        |""".stripMargin)
+
+    val disc = new FiloDbClusterDiscovery(new FilodbSettings(config), null, null)(null)
+    val e = intercept[IllegalArgumentException](disc.ordinalOfLocalhost)
+    e.getMessage shouldEqual "hostname my-laptop does not appear like a stateful sets host"
+  }
+
   "Should merge shard mapper correctly when ShardStatusError is present" in {
     // FiloDB Cluster Layout - Num Nodes = 2 - Num Shards = 4
     val config = ConfigFactory.parseString(
