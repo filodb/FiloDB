@@ -460,4 +460,19 @@ class BinaryOperatorSpec extends AnyFunSpec with Matchers with ScalaFutures {
     bucketInfo(2)._2 shouldEqual 200.0
   }
 
+  it("should apply a scalar operation to a series repeated by the @ modifier") {
+    // The @ modifier evaluates the series at one instant and RepeatTransformer repeats that value at each step.
+    // The source is single-pass, as PeriodicSamplesMapper output is, so it must be read only once.
+    import filodb.core.query.NoCloseCursor._
+    val source = IteratorBackedRangeVector(ignoreKey, Iterator(new TransientRow(1000L, 5.0d)), None)
+    val repeated = exec.RepeatTransformer(1000L, 1000L, 3000L, "test")
+      .apply(Observable.now(source), querySession, 1000, resultSchema, Nil)
+    val scalarOpMapper = exec.ScalarOperationMapper(BinaryOperator.GTR, false,
+      Seq(StaticFuncArgs(0d, RangeParams(1, 1, 3))))
+    val result = scalarOpMapper(repeated, querySession, 1000, resultSchema).toListL.runToFuture.futureValue
+    result.size shouldEqual 1
+    result.head.rows().map(r => (r.getLong(0), r.getDouble(1))).toList shouldEqual
+      List((1000L, 5.0d), (2000L, 5.0d), (3000L, 5.0d))
+  }
+
 }
