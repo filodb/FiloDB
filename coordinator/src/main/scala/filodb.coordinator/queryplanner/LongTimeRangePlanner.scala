@@ -182,6 +182,38 @@ import filodb.query.exec._
   }
 
   /**
+   * Materializes a label values plan. The raw cluster only indexes series seen within its retention, so
+   * older label values are only found in the downsample cluster.
+   *  - The whole range is within raw retention: raw cluster.
+   *  - The whole range is older than raw retention: downsample cluster.
+   *  - Otherwise: both clusters, with the values merged (and deduplicated) by LabelValuesDistConcatExec.
+   *    The downsample index lags behind ingestion, so the raw cluster is still needed for recent series.
+   */
+  private def materializeLabelValues(qContext: QueryContext, logicalPlan: LabelValues): PlanResult = {
+    val earliestRawTime = earliestRawTimestampFn
+    val execPlan = if (logicalPlan.startMs >= earliestRawTime) {
+      rawClusterPlanner.materialize(logicalPlan, qContext)
+    } else if (logicalPlan.endMs < earliestRawTime) {
+      downsampleClusterPlanner.materialize(logicalPlan, qContext)
+    } else {
+      val dsPlan = downsampleClusterPlanner.materialize(logicalPlan.copy(endMs = earliestRawTime), qContext)
+      val rawPlan = rawClusterPlanner.materialize(logicalPlan.copy(startMs = earliestRawTime), qContext)
+      LabelValuesDistConcatExec(qContext, stitchDispatcher, Seq(rawPlan, dsPlan))
+    }
+    PlanResult(Seq(execPlan))
+  }
+
+  /**
+   * Materializes a series or label names plan. A range that is entirely older than raw retention goes to the
+   * downsample cluster; anything else goes to the raw cluster. Ranges overlapping both are not merged: the two
+   * clusters report a different `_type_` for the same series, and label names keep only one child's result.
+   */
+  private def materializeMetadataPlan(qContext: QueryContext, logicalPlan: LogicalPlan, endMs: Long): PlanResult = {
+    val planner = if (endMs < earliestRawTimestampFn) downsampleClusterPlanner else rawClusterPlanner
+    PlanResult(Seq(planner.materialize(logicalPlan, qContext)))
+  }
+
+  /**
    * Materializes Label cardinality plan, the entire plan is split in long term cluster and raw cluster
    * The split will be performed in the following fashion if the user provided start and end time spans across
    * earliestRawTs and latestDSTS
@@ -292,11 +324,11 @@ import filodb.query.exec._
         case lc: LabelCardinality          => materializeLabelCardinalityPlan(lc, qContext)
         case ts: TsCardinalities           => materializeTSCardinalityPlan(qContext, ts)
         case rs: RawSeries                 => materializeRawSeries(qContext, rs)
-        case _: LabelValues |
-             _: ApplyLimitFunction |
-             _: SeriesKeysByFilters |
-             _: ApplyInstantFunctionRaw |
-             _: LabelNames                 => rawClusterMaterialize(qContext, logicalPlan)
+        case lv: LabelValues               => materializeLabelValues(qContext, lv)
+        case sk: SeriesKeysByFilters       => materializeMetadataPlan(qContext, sk, sk.endMs)
+        case ln: LabelNames                => materializeMetadataPlan(qContext, ln, ln.endMs)
+        case _: ApplyLimitFunction |
+             _: ApplyInstantFunctionRaw    => rawClusterMaterialize(qContext, logicalPlan)
         case _: LabelAudit                 => throw new UnsupportedOperationException(LabelAudit.OnlyMultiPartition)
       }
     }
@@ -310,10 +342,10 @@ import filodb.query.exec._
       case lp: Aggregate                   => materializePeriodicSeriesPlan(qContext, lp)
       case lp: BinaryJoin                  => materializePeriodicSeriesPlan(qContext, lp)
       case lp: ScalarVectorBinaryOperation => super.materializeScalarVectorBinOp(qContext, lp)
-      case lp: LabelValues                 => rawClusterMaterialize(qContext, lp)
+      case lp: LabelValues                 => materializeLabelValues(qContext, lp)
       case _: LabelAudit                   => throw new UnsupportedOperationException(LabelAudit.OnlyMultiPartition)
       case lp: TsCardinalities             => materializeTSCardinalityPlan(qContext, lp)
-      case lp: SeriesKeysByFilters         => rawClusterMaterialize(qContext, lp)
+      case lp: SeriesKeysByFilters         => materializeMetadataPlan(qContext, lp, lp.endMs)
       case lp: ApplyMiscellaneousFunction  => super.materializeApplyMiscellaneousFunction(qContext, lp)
       case lp: ApplySortFunction           => super.materializeApplySortFunction(qContext, lp)
       case lp: ScalarVaryingDoublePlan     => super.materializeScalarPlan(qContext, lp)
@@ -325,7 +357,7 @@ import filodb.query.exec._
       case lp: SubqueryWithWindowing       => materializePeriodicSeriesPlan(qContext, lp)
       case lp: TopLevelSubquery            => super.materializeTopLevelSubquery(qContext, lp)
       case lp: ApplyLimitFunction          => rawClusterMaterialize(qContext, lp)
-      case lp: LabelNames                  => rawClusterMaterialize(qContext, lp)
+      case lp: LabelNames                  => materializeMetadataPlan(qContext, lp, lp.endMs)
       case lp: LabelCardinality            => materializeLabelCardinalityPlan(lp, qContext)
     }
     // scalastyle:on cyclomatic.complexity
