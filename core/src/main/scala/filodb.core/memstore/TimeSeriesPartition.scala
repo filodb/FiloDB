@@ -125,12 +125,14 @@ extends ChunkMap(initMapSize) with ReadablePartition {
    * @param createChunkAtFlushBoundary create time bucketed (flush-interval) chunks
    * @param flushIntervalMillis flush-interval in milliseconds
    * @param acceptDuplicateSamples accept duplicate samples
+   * @return true if the sample was added to the write buffers; false if it was dropped, for example because
+   *         it is out of order or a duplicate
    */
   // scalastyle:off method.length
   def ingest(ingestionTime: Long, row: RowReader, overflowBlockHolder: BlockMemFactory,
              createChunkAtFlushBoundary: Boolean, flushIntervalMillis: Option[Long],
              acceptDuplicateSamples: Boolean,
-             maxChunkTime: Long = Long.MaxValue): Unit = {
+             maxChunkTime: Long = Long.MaxValue): Boolean = {
     // NOTE: lastTime is not persisted for recovery.  Thus the first sample after recovery might still be out of order.
     val ts = schema.timestamp(row)
     // accept duplicate sample when acceptDuplicateSamples = true, drop otherwise
@@ -154,14 +156,12 @@ extends ChunkMap(initMapSize) with ReadablePartition {
             currentChunks(col).addFromReaderNoNA(row, col)
           } match {
             case r: VectorTooSmall =>
-              switchBuffersAndIngest(ingestionTime, ts, row, overflowBlockHolder,
+              return switchBuffersAndIngest(ingestionTime, ts, row, overflowBlockHolder,
                 createChunkAtFlushBoundary, flushIntervalMillis, acceptDuplicateSamples, maxChunkTime)
-              return
             // Different histogram bucket schema: need a new vector here
             case BucketSchemaMismatch =>
-              switchBuffersAndIngest(ingestionTime, ts, row, overflowBlockHolder,
+              return switchBuffersAndIngest(ingestionTime, ts, row, overflowBlockHolder,
                 createChunkAtFlushBoundary, flushIntervalMillis, acceptDuplicateSamples, maxChunkTime)
-              return
             case other: AddResponse =>
           }
         }
@@ -174,6 +174,7 @@ extends ChunkMap(initMapSize) with ReadablePartition {
           // Publish it now that it has something.
           infoPut(currentInfo)
         }
+        true
       }
     } else {
       val shardKey = schema.partKeySchema.colValues(partKeyBase, partKeyOffset, schema.options.shardKeyColumns)
@@ -182,6 +183,7 @@ extends ChunkMap(initMapSize) with ReadablePartition {
                                                                  "metric_ns" -> shardKey(1)))
       }
       shardInfo.stats.outOfOrderDropped.increment()
+      false
     }
   }
 
@@ -192,7 +194,7 @@ extends ChunkMap(initMapSize) with ReadablePartition {
                                      createChunkAtFlushBoundary: Boolean,
                                      flushIntervalMillis: Option[Long],
                                      acceptDuplicateSamples: Boolean,
-                                     maxChunkTime: Long = Long.MaxValue): Unit = {
+                                     maxChunkTime: Long = Long.MaxValue): Boolean = {
     // NOTE: a very bad infinite loop is possible if switching buffers fails (if the # rows is 0) but one of the
     // vectors fills up.  This is possible if one vector fills up but the other one does not for some reason.
     // So we do not call ingest again unless switcing buffers succeeds.
@@ -203,6 +205,7 @@ extends ChunkMap(initMapSize) with ReadablePartition {
     } else {
       _log.warn("EMPTY WRITEBUFFERS when switchBuffers called!  Likely a severe bug!!! " +
         s"Part=$stringPartition userTime=$userTime numRows=${currentInfo.numRows}")
+      false
     }
   }
 
@@ -513,7 +516,7 @@ TimeSeriesPartition(partID, schema, partitionKey, shardInfo, initMapSize) {
   override def ingest(ingestionTime: Long, row: RowReader, overflowBlockHolder: BlockMemFactory,
                       createChunkAtFlushBoundary: Boolean, flushIntervalMillis: Option[Long],
                       acceptDuplicateSamples: Boolean,
-                      maxChunkTime: Long = Long.MaxValue): Unit = {
+                      maxChunkTime: Long = Long.MaxValue): Boolean = {
     val ts = row.getLong(0)
     _log.info(s"Ingesting dataset=$ref schema=${schema.name} shard=$shard partId=$partID $stringPartition " +
                s"ingestionTime=$ingestionTime ts=$ts " +

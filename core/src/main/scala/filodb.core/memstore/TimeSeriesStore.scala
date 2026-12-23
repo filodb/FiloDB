@@ -30,8 +30,32 @@ sealed trait DataOrCommand
 // Typically one RecordContainer is a single Kafka message, a container with multiple BinaryRecords
 final case class SomeData(records: RecordContainer, offset: Long) extends DataOrCommand
 
+/**
+ * @param dirtyPartsToFlush partIds whose part keys need to be persisted at the end of the flush
+ */
 final case class FlushGroup(shard: Int, groupNum: Int, flushWatermark: Long,
-                            dirtyPartsToFlush: debox.Buffer[Int])
+                            dirtyPartsToFlush: debox.Buffer[Int]) {
+  /**
+   * Part key records snapshotted when end of ingestion is detected during this flush, so they can be
+   * persisted even if the partition is evicted before part keys are written. Allocated only for flushes
+   * that detect ended series. Written while the flush consumes chunks, and read only after the chunk write
+   * completes, so no synchronization is needed.
+   */
+  private var ended: Option[EndedPartKeys] = None
+
+  private[memstore] def addEndedPartKey(partId: Int, record: PartKeyRecord): Unit = {
+    if (ended.isEmpty) ended = Some(new EndedPartKeys)
+    ended.get.partIds += partId
+    ended.get.records += record
+  }
+
+  private[memstore] def endedPartKeys: Option[EndedPartKeys] = ended
+}
+
+private[memstore] final class EndedPartKeys {
+  val partIds = debox.Buffer.empty[Int]
+  val records = debox.Buffer.empty[PartKeyRecord]
+}
 
 final case class FlushError(err: ErrorResponse) extends Exception(s"Flush error $err")
 

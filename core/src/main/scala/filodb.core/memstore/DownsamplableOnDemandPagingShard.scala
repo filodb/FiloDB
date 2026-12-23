@@ -12,6 +12,7 @@ import filodb.core.memstore.ratelimit.QuotaSource
 import filodb.core.metadata.Schemas
 import filodb.core.store.{ColumnStore, MetaStore, PartKeyRecord, StoreConfig}
 import filodb.memory.NativeMemoryManager
+import filodb.memory.format.UnsafeUtils
 
 class DownsamplableOnDemandPagingShard (
   ref: DatasetRef,
@@ -50,9 +51,9 @@ class DownsamplableOnDemandPagingShard (
     if (filodbConfig.hasPath("downsampler")) DownsampleFilter.fromConfig(filodbConfig.getConfig("downsampler"))
     else DownsampleFilter.NoOp
 
-  private[memstore] def isEligibleForDownsample(p: TimeSeriesPartition): Boolean = {
+  private[memstore] def isEligibleForDownsample(pk: PartKeyRecord): Boolean = {
     // reads only the labels referenced by the filters, not the full label set
-    downsampleFilter.isEligible(p.schema.partKeySchema, p.partKeyBase, p.partKeyOffset)
+    downsampleFilter.isEligible(schemas.part.binSchema, pk.partKey, UnsafeUtils.arayOffset)
   }
 
   import FiloSchedulers._
@@ -62,13 +63,12 @@ class DownsamplableOnDemandPagingShard (
     var numEligible = 0
     var numBlocked = 0
     val partKeyRecords: Iterator[filodb.core.store.PartKeyRecord] =
-      InMemPartitionIterator2(flushGroup.dirtyPartsToFlush)
-        .filter { p =>
-          val eligible = isEligibleForDownsample(p)
+      dirtyPartKeyRecords(flushGroup)
+        .filter { pk =>
+          val eligible = isEligibleForDownsample(pk)
           if (eligible) numEligible += 1 else numBlocked += 1
           eligible
         }
-        .map(toPartKeyRecord)
         .flatMap(toDownsamplePartKeyRecord)
     assertThreadName(IOSchedName)
     val updateHour = System.currentTimeMillis() / 1000 / 60 / 60
@@ -76,7 +76,7 @@ class DownsamplableOnDemandPagingShard (
       dsDatasetRef, shardNum, Observable.fromIteratorUnsafe(partKeyRecords), downsampleTTLSeconds, updateHour, false
     ).map { resp =>
       // counters are complete here since writePartKeys has fully consumed the iterator
-      if (flushGroup.dirtyPartsToFlush.length > 0) {
+      if (numEligible + numBlocked > 0) {
         logger.info(s"Finished flush of partKeys to downsample numPartKeys=$numEligible " +
           s"numBlocked=$numBlocked resp=$resp for dataset=$ref shard=$shardNum")
         shardStats.numDirtyDownsamplePartKeysFlushed.increment(numEligible)
