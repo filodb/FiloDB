@@ -10,6 +10,11 @@ import filodb.memory.EvictionLock.sharedLockAcquireLatency
 object EvictionLock {
   val maxTimeoutMillis = 2048
   /**
+   * Longest a single attempt to acquire the exclusive lock waits. While it waits, new queries can't
+   * get the shared lock, so this bounds how long eviction delays a new query on each attempt.
+   */
+  val maxAttemptWaitMillis = 256
+  /**
    * This timeout must be greater than query timeout.
    * At the same time, we don't want it too high to avoid blocking ingestion
    * for too long - otherwise, alerting queries can return incomplete data.
@@ -30,42 +35,42 @@ class EvictionLock(trackQueriesHoldingEvictionLock: Boolean = false,
   private final val runningQueries = new ConcurrentHashMap[String, String]()
 
   /**
-   * Try to acquire lock with multiple retries.
-   * If 5 consecutive attempts to tryExclusiveReclaimLock fail, node is restarted.
+   * Try to acquire the lock exclusively, retrying until finalTimeoutMillis has elapsed in total.
    *
    * Run only on ingestion thread.
    *
-   * @param finalTimeoutMillis timeout starts with 1 and doubles each retry to get lock until finalTimeoutMillis
+   * @param finalTimeoutMillis total time to keep trying for the lock before giving up
+   * @param betweenAttempts work to run between attempts, while the lock isn't queued for. Lets the
+   *                        caller's thread do work that queries holding the shared lock wait on,
+   *                        so they can finish and release it.
    * @return if the lock was acquired
    */
-  def tryExclusiveReclaimLock(finalTimeoutMillis: Int): Boolean = {
+  def tryExclusiveReclaimLock(finalTimeoutMillis: Int, betweenAttempts: () => Unit = () => ()): Boolean = {
     // Attempting to acquire the exclusive lock must wait for concurrent queries to finish, but
-    // waiting will also stall new queries from starting. To protect against this, attempt with
-    // a timeout to let any stalled queries through. To prevent starvation of the exclusive
-    // lock attempt, increase the timeout each time, but eventually give up. The reason why
-    // waiting for an exclusive lock causes this problem is that the thread must enqueue itself
-    // into the lock as a waiter, and all new shared requests must wait their turn. The risk
-    // with timing out is that if there's a continuous stream of long running queries (more than
-    // one second), then the exclusive lock will never be acquired, and then ensureFreeBlocks
-    // won't be able to do its job. The timeout settings might need to be adjusted in that case.
-    // Perhaps the timeout should increase automatically if ensureFreeBlocks failed the last time?
-    // This isn't safe to do until we gain higher confidence that the shared lock is always
-    // released by queries.
-
-    var timeout = 1;
+    // while this thread is queued for it, all new shared requests must wait their turn behind it.
+    // So no single attempt waits longer than maxAttemptWaitMillis: when an attempt times out, the
+    // queries queued behind it get the shared lock. Attempts start at 1ms and double up to that
+    // cap. The risk is that a continuous stream of overlapping queries longer than the cap starves
+    // the exclusive lock, in which case callers give up or force eviction after the total timeout.
+    // That is better than stalling every new query on the shard for tens of seconds per attempt.
+    val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(finalTimeoutMillis)
+    var timeout = 1L
     while (true) {
-      if (reclaimLock.tryAcquireExclusiveNanos(TimeUnit.MILLISECONDS.toNanos(timeout))) {
+      val remainingMillis = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
+      val attemptMillis = Math.max(1L, Math.min(timeout, remainingMillis))
+      if (reclaimLock.tryAcquireExclusiveNanos(TimeUnit.MILLISECONDS.toNanos(attemptMillis))) {
         return true
       }
-      if (timeout >= finalTimeoutMillis) {
+      if (System.nanoTime() - deadline >= 0) {
         if (finalTimeoutMillis > 10000) {
           logger.error(s"Could not acquire exclusive access to eviction lock $debugInfo " +
             s"with finalTimeoutMillis=$finalTimeoutMillis $this")
         }
         return false
       }
+      betweenAttempts()
       Thread.`yield`()
-      timeout = Math.min(finalTimeoutMillis, timeout << 1)
+      timeout = Math.min(EvictionLock.maxAttemptWaitMillis, timeout << 1)
     }
     false // never reached, but scala compiler complains otherwise
   }

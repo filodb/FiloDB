@@ -2,6 +2,7 @@ package filodb.core.memstore
 
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
+import javax.naming.{ServiceUnavailableException => OutOfOdpBlocksException}
 
 import scala.collection.mutable.ArrayBuffer
 
@@ -116,16 +117,31 @@ extends RawToPartitionMaker with StrictLogging {
               } else {
                 // Sufficient memory - proceed with allocation
                 memFactory.startMetaSpan()
-                try {
+                val copied = try {
                   copyToOffHeap(rawVectors, memFactory, chunkPtrs)
+                  true
                 } catch {
+                  case e: OutOfOdpBlocksException =>
+                    // Other allocations (e.g. ingestion) took the free blocks after the check above.
+                    // Skip the chunk as if the check had failed; the partly copied chunk is never used.
+                    logger.warn(s"Skipping chunk $chunkID for partId=${tsPart.partID} " +
+                      s"shard=${tsShard.shardNum}: ran out of blocks while paging it in " +
+                      s"(need ~$blocksNeeded blocks, had $freeBlocks). Query will return partial results.", e)
+                    false
                   case t: Throwable =>
-                    // Any error during allocation indicates serious problem - halt to avoid corruption
+                    // Any other error during allocation indicates serious problem - halt to avoid corruption
                     logger.error(s"Unexpected error when doing on-demand paging; shutting down.", t)
                     Shutdown.haltAndCatchFire(t)
+                    false
                 }
-                metaAddr = memFactory.endMetaSpan(writeMeta(_, tsPart.partID, infoBytes, chunkPtrs),
-                  tsPart.schema.data.blockMetaSize.toShort)
+                if (copied) {
+                  metaAddr = memFactory.endMetaSpan(writeMeta(_, tsPart.partID, infoBytes, chunkPtrs),
+                    tsPart.schema.data.blockMetaSize.toShort)
+                } else {
+                  memFactory.abortMetaSpan()
+                  shouldSkipChunk = true
+                  tsShard.shardStats.odpMemoryInsufficientBlockCount.increment(blocksNeeded + 1)
+                }
               }
             }
 

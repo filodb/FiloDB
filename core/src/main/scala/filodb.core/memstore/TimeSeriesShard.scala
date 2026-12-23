@@ -1,6 +1,6 @@
 package filodb.core.memstore
 
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.{ConcurrentLinkedQueue, TimeUnit}
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.StampedLock
 
@@ -9,6 +9,7 @@ import scala.collection.mutable.ArrayBuffer
 import scala.concurrent.{ExecutionContext, Future}
 import scala.concurrent.duration._
 import scala.util.{Random, Try}
+import scala.util.control.NonFatal
 
 import bloomfilter.CanGenerateHashFrom
 import bloomfilter.mutable.BloomFilter
@@ -458,6 +459,35 @@ class TimeSeriesShard(val ref: DatasetRef,
 
   // Requires blockStore.
   private val headroomTask = startHeadroomTask(ingestSched)
+
+  // Work submitted via runOnIngestThread. Also drained by the headroom task while it waits for the
+  // eviction lock, since queries holding the shared lock may be waiting for this work.
+  private val pendingIngestThreadWork = new ConcurrentLinkedQueue[Runnable]()
+
+  /**
+   * Returns a Task that runs `f` on the ingestion thread and completes with its result.
+   *
+   * Use this instead of `executeOn(ingestSched)` for work that a query does while holding the shared
+   * eviction lock (e.g. creating partitions for ODP). The headroom task runs on the ingestion thread
+   * and waits there for the exclusive lock; it runs this work between attempts, so a query holding the
+   * lock is not stuck behind an eviction that is waiting for that query to finish.
+   */
+  protected[memstore] def runOnIngestThread[T](f: => T): Task[T] = Task.async[T] { cb =>
+    pendingIngestThreadWork.add(() => {
+      val result = try Right(f) catch { case NonFatal(e) => Left(e) }
+      cb(result)
+    })
+    ingestSched.execute(() => runPendingIngestThreadWork())
+  }
+
+  private def runPendingIngestThreadWork(): Unit = {
+    assertThreadName(IngestSchedName)
+    var work = pendingIngestThreadWork.poll()
+    while (work != null) {
+      work.run()
+      work = pendingIngestThreadWork.poll()
+    }
+  }
 
   val partitionMaker = new DemandPagedChunkStore(this, blockStore)
 
@@ -1675,7 +1705,7 @@ class TimeSeriesShard(val ref: DatasetRef,
   private def startHeadroomTask(sched: Scheduler) = {
     sched.scheduleWithFixedDelay(1, 1, TimeUnit.MINUTES, new Runnable {
       def run() = {
-        evictForHeadroom()
+        evictForHeadroom(runPendingWorkWhileWaiting = true)
       }
     })
   }
@@ -1788,12 +1818,11 @@ class TimeSeriesShard(val ref: DatasetRef,
    */
   private def getHeadroomLockTimeout(currentFreePercent: Double, ensurePercent: Double): Int = {
     if (currentFreePercent > 2) { // 2% threshold is hardcoded for now; configure later if really needed
-      // Ramp up the timeout as the current headroom shrinks. Max timeout per attempt is a little
-      // over 2 seconds, and the total timeout can be double that, for a total of 4 seconds.
+      // Ramp up the timeout as the current headroom shrinks, up to a little over 2 seconds in total.
       ((1.0 - (currentFreePercent / ensurePercent)) * EvictionLock.maxTimeoutMillis).toInt
     } else {
-      // Ramp up the timeout aggressively as the current headroom shrinks. Max timeout per attempt is a little
-      // over 65 seconds, and the total timeout can be double that, for a total of 65*2 seconds.
+      // Ramp up the timeout aggressively as the current headroom shrinks, up to 90 seconds in total.
+      // Each attempt within it is capped at EvictionLock.maxAttemptWaitMillis so new queries aren't stalled.
       ((1.0 - (currentFreePercent / ensurePercent)) * EvictionLock.direCircumstanceMaxTimeoutMillis).toInt
     }
   }
@@ -1804,10 +1833,13 @@ class TimeSeriesShard(val ref: DatasetRef,
    * headroom task runs.
    * This method acquires eviction lock and reclaim block and TSP memory.
    * If addPartitions is disabled, we force eviction even if we cannot acquire eviction lock.
+   * @param runPendingWorkWhileWaiting run work queued via runOnIngestThread while waiting for the lock.
+   *                                   Only safe when not called from within other ingestion-thread work,
+   *                                   e.g. from the headroom task but not inline from createNewPartition.
    * @return true if eviction was attempted
    */
     // scalastyle:off method.length
-  private[memstore] def evictForHeadroom(): Boolean = {
+  private[memstore] def evictForHeadroom(runPendingWorkWhileWaiting: Boolean = false): Boolean = {
 
     // measure how much headroom we have
     val blockStoreCurrentFreePercent = blockStore.currentFreePercent
@@ -1834,7 +1866,11 @@ class TimeSeriesShard(val ref: DatasetRef,
       logger.info(s"Preparing to evictForHeadroom on dataset=$ref shard=$shardNum since " +
         s"blockStoreCurrentFreePercent=$blockStoreCurrentFreePercent tspCountFreePercent=$tspCountFreePercent " +
         s"nativeMemFreePercent=$nativeMemFreePercent forceEvict=$forceEvict timeoutMs=$timeoutMs")
-      val acquired = evictionLock.tryExclusiveReclaimLock(timeoutMs)
+      val acquired = if (runPendingWorkWhileWaiting) {
+        evictionLock.tryExclusiveReclaimLock(timeoutMs, () => runPendingIngestThreadWork())
+      } else {
+        evictionLock.tryExclusiveReclaimLock(timeoutMs)
+      }
       // if forceEvict is true, then proceed even if we dont have a lock
       val jobDone = if (forceEvict || acquired) {
         if (!acquired) logger.error(s"Since addPartitionsDisabled is true, proceeding with reclaim " +
