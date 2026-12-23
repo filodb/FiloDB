@@ -77,10 +77,11 @@ final case class PartKeysDistConcatExec(queryContext: QueryContext,
                                         children: Seq[ExecPlan]) extends MetadataDistConcatExec
 
 /**
-  * Aggregates output from TsCardExec.
-  * When the aggregated data contains MAX_RESULT_SIZE (names -> cardinalities) pairs,
-  *   pairs with previously-unseen names will be counted into an overflow bucket
-  *   with group OVERFLOW_GROUP.
+  * Aggregates output from TsCardExec:
+  *   1. Merge: sum the counts for each group across all children.
+  *   2. Rank:  sort groups by active cardinality, highest first.
+  *   3. Limit: keep the top `resultSize` groups; sum the rest into one `_overflow_` group
+  *             per dataset, returned after the ranked groups.
   */
 final case class TsCardReduceExec(queryContext: QueryContext,
                                   dispatcher: PlanDispatcher,
@@ -90,25 +91,35 @@ final case class TsCardReduceExec(queryContext: QueryContext,
 
   override protected def args: String = ""
 
+  /** Step 1: adds every row of `rv` into `acc`, summing counts for groups already present. */
   private def mapFold(acc: mutable.HashMap[ZeroCopyUTF8String, CardCounts], rv: RangeVector):
       mutable.HashMap[ZeroCopyUTF8String, CardCounts] = {
     rv.rows().foreach{ r =>
       val data = RowData.fromRowReader(r)
-      val accCountsOpt = acc.get(data.group)
-      // Check if we either (1) won't increase the size or (2) have enough room for another.
-      // Accordingly retrieve the key to update and the counts to increment.
-      val (groupKey, accCounts) = if (accCountsOpt.nonEmpty || acc.contains(data.group) || acc.size < resultSize) {
-        (data.group, accCountsOpt.getOrElse(CardCounts(0, 0, 0)))
-      } else {
-        // aggregate by dataset as well
-        val groupArray = data.group.toString.split(TsCardExec.PREFIX_DELIM)
-        val dataset = groupArray(groupArray.size - 1)
-        val dataGroup = prefixToGroupWithDataset(CardinalityStore.OVERFLOW_PREFIX, dataset)
-        (dataGroup, acc.getOrElseUpdate(dataGroup, CardCounts(0, 0, 0)))
-      }
-      acc.update(groupKey, accCounts.add(data.counts))
+      acc.update(data.group, acc.get(data.group).fold(data.counts)(_.add(data.counts)))
     }
     acc
+  }
+
+  /** Maps a group ("ws,ns,...,dataset") to its dataset's overflow group ("_overflow_,dataset"). */
+  private def overflowGroupOf(group: ZeroCopyUTF8String): ZeroCopyUTF8String = {
+    val dataset = group.toString.split(PREFIX_DELIM).last
+    prefixToGroupWithDataset(CardinalityStore.OVERFLOW_PREFIX, dataset)
+  }
+
+  /** Steps 2 and 3: ranks the merged groups by active cardinality and applies the limit. */
+  private[exec] def topByActive(merged: collection.Map[ZeroCopyUTF8String, CardCounts]):
+      Seq[(ZeroCopyUTF8String, CardCounts)] = {
+    // Overflow rows reported by children are never ranked; they always go to the overflow bucket.
+    val (childOverflow, groups) = merged.toSeq.partition { case (group, _) => overflowGroupOf(group) == group }
+    // Ties broken by shortTerm, then group name, so the output order is deterministic.
+    val ranked = groups.sortBy { case (group, counts) => (-counts.active, -counts.shortTerm, group.toString) }
+    val (kept, dropped) = ranked.splitAt(resultSize)
+    // Sum the dropped groups (and child overflow rows) into one overflow row per dataset.
+    val overflow = (childOverflow ++ dropped)
+      .groupBy { case (group, _) => overflowGroupOf(group) }
+      .map { case (overflowGroup, rows) => overflowGroup -> rows.map(_._2).reduce(_.add(_)) }
+    kept ++ overflow.toSeq.sortBy(_._1.toString)
   }
 
   protected def composeStreaming(childResponses: Observable[(Observable[RangeVector], Int)],
@@ -126,7 +137,7 @@ final case class TsCardReduceExec(queryContext: QueryContext,
     val taskOfResults = flatMapData
       .foldLeftL(new mutable.HashMap[ZeroCopyUTF8String, CardCounts])((x, y) => mapFold(x, y))
       .map{ aggMap =>
-        val it = aggMap.toSeq.sortBy(-_._2.shortTerm).map{ case (group, counts) =>
+        val it = topByActive(aggMap).map{ case (group, counts) =>
           CardRowReader(group, counts)
         }.iterator
         IteratorBackedRangeVector(new CustomRangeVectorKey(Map.empty), NoCloseCursor(it), None)
@@ -591,8 +602,9 @@ final case class LabelCardinalityExec(queryContext: QueryContext,
 final case object TsCardExec {
   import filodb.core.memstore.ratelimit.CardinalityStore
 
-  // results from all TsCardinality derivatives are clipped to this size
-  val MAX_RESULT_SIZE = CardinalityStore.MAX_RESULT_SIZE
+  // Results from TsCardReduceExec are clipped to this size; same cap as the per-shard scan.
+  // Configurable via `filodb.metering-max-result-size`.
+  val MAX_RESULT_SIZE: Int = CardinalityStore.MAX_RESULT_SIZE
 
   val PREFIX_DELIM = ","
 

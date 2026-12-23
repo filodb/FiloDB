@@ -17,7 +17,7 @@ import filodb.core._
 import filodb.core.GlobalScheduler.globalImplicitScheduler
 import filodb.core.downsample.{DownsampleConfig, DownsampledTimeSeriesStore}
 import filodb.core.memstore.{TimeSeriesMemStore, TimeSeriesStore}
-import filodb.core.memstore.ratelimit.{CardinalityRecord, CardinalityValue}
+import filodb.core.memstore.ratelimit.{CardinalityRecord, CardinalityStore, CardinalityValue}
 import filodb.core.metadata._
 import filodb.core.query.QueryContext
 import filodb.core.store.{IngestionConfig, StoreConfig}
@@ -70,7 +70,10 @@ object ClusterCardinalities {
 
   /**
    * Folds per-node, per-shard cardinality records into cluster-wide totals grouped by shard key
-   * prefix. `None` entries are nodes that failed or timed out.
+   * prefix. `None` entries are nodes that failed or timed out. Same steps as TsCardReduceExec:
+   *   1. Merge: sum the counts for each prefix across all shards and nodes.
+   *   2. Rank:  sort prefixes by active cardinality, highest first.
+   *   3. Limit: keep the top `limit` prefixes; sum the rest into one `_overflow_` record, returned last.
    *
    * Any shard that no answering node reports as scanned lands in `missingShards`. A failed node
    * reports nothing, so all of its shards fall out of the covered set automatically - which is
@@ -78,7 +81,8 @@ object ClusterCardinalities {
    */
   def merge(ref: DatasetRef,
             numShards: Int,
-            results: Seq[Option[LocalCardinalities]]): ClusterCardinalities = {
+            results: Seq[Option[LocalCardinalities]],
+            limit: Int = CardinalityStore.MAX_RESULT_SIZE): ClusterCardinalities = {
     val acc = new mutable.HashMap[Seq[String], CardinalityValue]()
     val covered = mutable.Set[Long]()
     results.flatten.foreach { lc =>
@@ -88,8 +92,23 @@ object ClusterCardinalities {
       }
     }
     val missing = (0 until numShards).filterNot(sh => covered.contains(sh.toLong))
+    ClusterCardinalities(ref, topByActive(acc, limit), missing)
+  }
+
+  /** Steps 2 and 3: ranks the merged prefixes by active cardinality and applies the limit. */
+  private[v2] def topByActive(merged: collection.Map[Seq[String], CardinalityValue],
+                              limit: Int): Seq[CardinalityRecord] = {
+    // Overflow records reported by shards are never ranked; they always go to the overflow record.
+    val (shardOverflow, prefixes) =
+      merged.toSeq.partition { case (prefix, _) => prefix == CardinalityStore.OVERFLOW_PREFIX }
+    // Ties broken by total count, then prefix, so the output order is deterministic.
+    val ranked = prefixes.sortBy { case (prefix, v) => (-v.activeTsCount, -v.tsCount, prefix.mkString(",")) }
+    val (kept, dropped) = ranked.splitAt(limit)
+    // Sum the dropped prefixes (and shard overflow records) into one overflow record.
+    val rest = shardOverflow ++ dropped
+    val overflow = if (rest.isEmpty) Nil else Seq(CardinalityStore.OVERFLOW_PREFIX -> rest.map(_._2).reduce(sum))
     // `shard` is meaningless once summed across shards
-    ClusterCardinalities(ref, acc.toSeq.map { case (p, v) => CardinalityRecord(-1, p, v) }, missing)
+    (kept ++ overflow).map { case (p, v) => CardinalityRecord(-1, p, v) }
   }
 
   /**

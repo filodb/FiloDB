@@ -161,6 +161,29 @@ class ClusterCardinalitiesSpec extends AnyFunSpec with Matchers with ScalaFuture
       Map(OVERFLOW_PREFIX -> cv(10, 10, 10))
   }
 
+  it("should rank prefixes by active cardinality and fold the rest into overflow") {
+    import filodb.core.memstore.ratelimit.CardinalityStore.OVERFLOW_PREFIX
+    val nodeA = LocalCardinalities(dsRef, Seq(0), Seq(
+      CardinalityRecord(0, Seq("ws", "a"), cv(100, 1, 1)),   // highest total, lowest active
+      CardinalityRecord(0, Seq("ws", "b"), cv(60, 50, 50))))
+    val nodeB = LocalCardinalities(dsRef, Seq(1), Seq(
+      CardinalityRecord(1, Seq("ws", "c"), cv(20, 10, 10)),
+      CardinalityRecord(1, Seq("ws", "d"), cv(30, 10, 10)),  // ties c on active, wins on total
+      CardinalityRecord(1, OVERFLOW_PREFIX, cv(5, 5, 5))))   // overflow reported by a shard
+
+    // generous limit: everything kept, sorted by active desc; shard overflow stays last
+    ClusterCardinalities.merge(dsRef, 2, Seq(Some(nodeA), Some(nodeB)), limit = 100)
+      .cardinalities.map(_.prefix) shouldEqual
+      Seq(Seq("ws", "b"), Seq("ws", "d"), Seq("ws", "c"), Seq("ws", "a"), OVERFLOW_PREFIX)
+
+    // limit 2: top two by active kept, the rest summed into one overflow record
+    ClusterCardinalities.merge(dsRef, 2, Seq(Some(nodeA), Some(nodeB)), limit = 2)
+      .cardinalities.map(r => r.prefix -> r.value) shouldEqual Seq(
+        Seq("ws", "b") -> cv(60, 50, 50),
+        Seq("ws", "d") -> cv(30, 10, 10),
+        OVERFLOW_PREFIX -> cv(125, 16, 16))                  // c + a + shard overflow
+  }
+
   // ---------- equivalence with the existing ExecPlan path ----------
 
   /** Runs the existing path: one TsCardExec per shard, reduced by TsCardReduceExec. */

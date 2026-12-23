@@ -543,7 +543,42 @@ class MetadataExecSpec extends AnyFunSpec with Matchers with ScalaFutures with B
         val cardCountsWithoutNonOverflow = testMap.filter(x => (x._1 != nonOverflowRow.group)).toList
 
         cardCountsWithoutNonOverflow.map(x => totalCardCountWithoutOverflow = totalCardCountWithoutOverflow.add(x._2))
+        overFlowRow.counts shouldEqual totalCardCountWithoutOverflow
+
+        // with a limit of 1, the single kept group must be the one with the highest active cardinality
+        nonOverflowRow.group shouldEqual prefixToGroupWithDataset(Seq("demo", "App-0", "http_req_total"),
+          timeseriesDatasetMultipleShardKeys.ref.dataset)
     }
+  }
+
+  it("TsCardReduceExec should rank groups by active cardinality and fold the rest into overflow") {
+    import filodb.query.exec.TsCardExec._
+    val ds = "prometheus"
+    def g(prefix: String*) = prefixToGroupWithDataset(prefix, ds)
+    val overflow = prefixToGroupWithDataset(CardinalityStore.OVERFLOW_PREFIX, ds)
+    val overflowOther = prefixToGroupWithDataset(CardinalityStore.OVERFLOW_PREFIX, "other")
+
+    val agg = Map(
+      g("ws", "a") -> CardCounts(1, 1, 100),     // highest shortTerm, lowest active
+      g("ws", "b") -> CardCounts(50, 50, 60),
+      g("ws", "c") -> CardCounts(10, 10, 20),
+      g("ws", "d") -> CardCounts(10, 10, 30),    // ties c on active, wins on shortTerm
+      overflow -> CardCounts(5, 5, 5),           // overflow reported by a child
+      prefixToGroupWithDataset(Seq("ws", "e"), "other") -> CardCounts(2, 2, 2)
+    )
+
+    // generous limit: everything kept, sorted by active desc; existing overflow stays last
+    val all = TsCardReduceExec(QueryContext(), executeDispatcher, Nil, 100).topByActive(agg)
+    all.map(_._1) shouldEqual Seq(g("ws", "b"), g("ws", "d"), g("ws", "c"),
+      prefixToGroupWithDataset(Seq("ws", "e"), "other"), g("ws", "a"), overflow)
+
+    // limit 2: top two by active kept, the rest summed into per-dataset overflow groups
+    val top2 = TsCardReduceExec(QueryContext(), executeDispatcher, Nil, 2).topByActive(agg)
+    top2 shouldEqual Seq(
+      g("ws", "b") -> CardCounts(50, 50, 60),
+      g("ws", "d") -> CardCounts(10, 10, 30),
+      overflowOther -> CardCounts(2, 2, 2),
+      overflow -> CardCounts(16, 16, 125))       // c + a + child overflow
   }
 
   it("should respect execPlanLeafSamples limit in LabelCardinalityExec") {
