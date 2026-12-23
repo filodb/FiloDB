@@ -145,54 +145,39 @@ final case class LabelValuesDistConcatExec(queryContext: QueryContext,
                         firstSchema: Task[ResultSchema],
                         querySession: QuerySession): Observable[RangeVector] = {
     qLogger.debug(s"NonLeafMetadataExecPlan: Concatenating results")
-    val taskOfResults = childResponses.map {
-      case (QueryResult(_, schema, result, _, _, _, _), _) => (schema, result)
-    }.toListL.map { resp =>
-      val colType = resp.head._1.columns.head.colType
+    val taskOfResults = childResponses.map(_._1).toListL.map { resp =>
+      val colType = resp.head.resultSchema.columns.head.colType
       if (colType == MapColumn) {
         val metadataResult = scala.collection.mutable.Set.empty[Map[ZeroCopyUTF8String, ZeroCopyUTF8String]]
         resp.foreach { result =>
-          val rv = result._2
-          metadataResult ++= transformRVs(rv.head, colType)
-            .asInstanceOf[Iterator[Map[ZeroCopyUTF8String, ZeroCopyUTF8String]]]
+          metadataResult ++= mapRows(result.result.head)
         }
         IteratorBackedRangeVector(new CustomRangeVectorKey(Map.empty),
           UTF8MapIteratorRowReader(metadataResult.iterator), None)
       } else {
-        val metadataResult = scala.collection.mutable.Set.empty[String]
-        resp.foreach { result =>
-          val rv = result._2
-          metadataResult ++= transformRVs(rv.head, colType)
-            .asInstanceOf[Iterator[String]]
-        }
+        // Label values are not cut at the merge, so the merge keeps every value.
+        val merge = new DistinctStringsMerge(Int.MaxValue)
+        resp.foreach(merge.add)
         IteratorBackedRangeVector(new CustomRangeVectorKey(Map.empty),
-          NoCloseCursor(StringArrayRowReader(metadataResult.toSeq)), None)
+          NoCloseCursor(StringArrayRowReader(merge.result)), None)
       }
     }
     Observable.fromTask(taskOfResults)
   }
 
-  private def transformRVs(rv: RangeVector, colType: ColumnType): Iterator[Any] = {
-    val metadataResult = rv.rows().map { rowReader =>
+  private def mapRows(rv: RangeVector): Iterator[Map[ZeroCopyUTF8String, ZeroCopyUTF8String]] =
+    rv.rows().map { rowReader =>
       val binaryRowReader = rowReader.asInstanceOf[BinaryRecordRowReader]
       rv match {
-        case srv: SerializedRangeVector if colType == MapColumn =>
-          srv.schema.toStringPairs (binaryRowReader.recordBase, binaryRowReader.recordOffset)
-            .map (pair => pair._1.utf8 -> pair._2.utf8).toMap
-        case srv: SerializedRangeVector if colType == StringColumn =>
-          srv.schema.toStringPairs (binaryRowReader.recordBase, binaryRowReader.recordOffset)
-            .map (_._2).head
-        case srv: ArrowSerializedRangeVector if colType == StringColumn =>
+        case srv: SerializedRangeVector =>
           srv.schema.toStringPairs(binaryRowReader.recordBase, binaryRowReader.recordOffset)
-            .map (_._2).head
-        case srv: ArrowSerializedRangeVector if colType == MapColumn =>
+            .map(pair => pair._1.utf8 -> pair._2.utf8).toMap
+        case srv: ArrowSerializedRangeVector =>
           srv.schema.toStringPairs(binaryRowReader.recordBase, binaryRowReader.recordOffset)
-            .map (pair => pair._1.utf8 -> pair._2.utf8).toMap
+            .map(pair => pair._1.utf8 -> pair._2.utf8).toMap
         case _ => throw new UnsupportedOperationException("Metadata query currently needs SRV results")
       }
     }
-    metadataResult
-  }
 
 }
 
@@ -219,6 +204,46 @@ final class LabelCardinalityPresenter(val funcParams: Seq[FuncArgs]  = Nil) exte
   override protected[exec] def args: String = s"LabelCardinalityPresenter"
 }
 
+/**
+ * Collects the string values (label names, or the values of one label) in the results of the children
+ * of a metadata DistConcat plan, without duplicates. Used for one merge only. It is not thread safe.
+ *
+ * @param limit the most values to keep. When one more new value is found, it is dropped, limitReached
+ *              is set, and the rows that are left are not read.
+ */
+private[exec] final class DistinctStringsMerge(limit: Int) {
+  // The unique values as UTF8, to find duplicates without making a String for every row.
+  // Each key is a copy that owns its bytes, so it stays valid when the child result memory is released.
+  private val seen = mutable.HashSet.empty[ZeroCopyUTF8String]
+  private var reachedLimit = false
+
+  def limitReached: Boolean = reachedLimit
+
+  // Each value is decoded to a String once, here.
+  def result: Seq[String] = seen.iterator.map(_.toString).toList
+
+  def add(response: QueryResult): Unit = {
+    val isStrings = response.resultSchema.columns.headOption.exists(_.colType == StringColumn)
+    val rvs = response.result.iterator
+    while (!reachedLimit && rvs.hasNext) {
+      val rows = rvs.next().rows()
+      if (isStrings) {
+        while (!reachedLimit && rows.hasNext) addValue(rows.next().filoUTF8String(0))
+      } else if (rows.hasNext) {
+        // A child with no values can answer in the map format, so only a child with rows is an error.
+        throw new UnsupportedOperationException(
+          s"The merge needs string rows, but a child answered with schema ${response.resultSchema}")
+      }
+    }
+  }
+
+  private def addValue(value: ZeroCopyUTF8String): Unit =
+    if (!seen.contains(value)) {
+      if (seen.size >= limit) reachedLimit = true
+      else seen += ZeroCopyUTF8String(value.asNewByteArray)
+    }
+}
+
 final case class LabelNamesDistConcatExec(queryContext: QueryContext,
                                            dispatcher: PlanDispatcher,
                                            children: Seq[ExecPlan]) extends MetadataDistConcatExec {
@@ -228,15 +253,38 @@ final case class LabelNamesDistConcatExec(queryContext: QueryContext,
                                  querySession: QuerySession): Observable[RangeVector] = ???
 
   /**
-   * Pick first non empty result from child.
+   * Merge the label names of ALL children into one list, without duplicates.
+   *
+   * Children are shards, partitions or clusters and can hold different label names, so the result
+   * must not depend on which child answers first. Empty children add nothing. If no child returns
+   * a label name, no range vector is returned. The order of the label names is not defined.
+   *
+   * The merged list is cut at the execPlanSamples limit, like the label values of one shard. When that
+   * happens the result is flagged as partial.
    */
   override final def compose(childResponses: Observable[(QueryResult, Int)],
                         firstSchema: Task[ResultSchema],
                         querySession: QuerySession): Observable[RangeVector] = {
-    qLogger.debug(s"NonLeafMetadataExecPlan: Concatenating results")
-    childResponses.map(_._1.result)
-                  .filter(s => s.nonEmpty && s.head.numRows.getOrElse(1) > 0)
-                  .head.map(_.head)
+    qLogger.debug(s"NonLeafMetadataExecPlan: Merging label names of all children")
+    val limit = queryContext.plannerParams.enforcedLimits.execPlanSamples
+    // Step 1: wait for the answers of all children and add every label name to one merge.
+    // The merge removes duplicates, because many children share label names such as _ws_ and _ns_.
+    val labelsTask = childResponses.map(_._1).foldLeftL(new DistinctStringsMerge(limit)) { (merge, response) =>
+      merge.add(response)
+      merge
+    }.map { merge =>
+      if (merge.limitReached) {
+        querySession.resultCouldBePartial = true
+        querySession.partialResultsReason = Some(
+          s"The label names of the children were cut at $limit; apply more filters or reduce the query time-range.")
+      }
+      merge.result
+    }
+    // Step 2: return one range vector with the merged label names. If there are none, return nothing.
+    Observable.fromTask(labelsTask).filter(_.nonEmpty).map { labels =>
+      IteratorBackedRangeVector(new CustomRangeVectorKey(Map.empty),
+                                NoCloseCursor(StringArrayRowReader(labels)), None)
+    }
   }
 }
 
