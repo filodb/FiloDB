@@ -39,7 +39,7 @@ The coordinator also handles different types of streaming data ingestion, and th
 subscribe to ingestion stream shard health, state and status.
 
 Each FiloDB node creates a node guardian which creates and supervises the lifecycle of the primary
-components: [NodeCoordinatorActor](../core/src/main/scala/filodb.coordinator/NodeCoordinatorActor.scala), 
+components: [NodeCoordinatorActor](../coordinator/src/main/scala/filodb.coordinator/NodeCoordinatorActor.scala), 
 local proxy to the cluster singleton [NodeClusterActor](../coordinator/src/main/scala/filodb.coordinator/NodeClusterActor.scala), node
 metrics, and handles graceful shutdown of the node. 
  
@@ -74,7 +74,7 @@ These components form the core part of FiloDB and are portable across data store
 * `query` - contains aggregation and querying logic built on top of `ChunkSource`s.
 * `metadata` - Dataset and Column definitions
 
-FiloDB's [Dataset](../core/src/main/scala/filodb.core/metadata/Dataset.scala) defines the partition and data columns and the row key.  The [MetaStore](../core/src/main/scala/filodb.core/store/MetaStore.scala) defines an API for concurrent reads/writes/updates on dataset metadata.  Each [Column](../core/src/main/scala/filodb.core/metadata/Column.scala) has a `ColumnType`, which has a [KeyType](../core/src/main/scala/filodb.core/metadata/KeyType.scala).  `KeyType` is a fundamental type class defining serialization and extraction for each type of column/key.
+FiloDB's [Dataset](../core/src/main/scala/filodb.core/metadata/Dataset.scala) defines the partition and data columns and the row key.  The [MetaStore](../core/src/main/scala/filodb.core/store/MetaStore.scala) defines an API for concurrent reads/writes/updates on dataset metadata.  Each [Column](../core/src/main/scala/filodb.core/metadata/Column.scala) has a `ColumnType`, which has a [KeyType](../core/src/main/scala/filodb.core/KeyType.scala).  `KeyType` is a fundamental type class defining serialization and extraction for each type of column/key.
 
 #### Ingestion Flow
 
