@@ -225,18 +225,20 @@ final case class ScalarOperationMapper(operator: BinaryOperator,
                        scalarRangeVector: ScalarRangeVector,
                        sourceSchema: ResultSchema) = {
     source.map { rv =>
-      val resultIterator: RangeVectorCursor = new WrappedCursor(rv.rows()) {
-        private val rows = rv.rows()
+      // Call rows() only once. Some range vectors, such as RepeatValueVector over a single-pass source, return no
+      // rows on a second call.
+      val sourceRows = rv.rows()
+      val resultIterator: RangeVectorCursor = new WrappedCursor(sourceRows) {
         private val result = valueColumnType(sourceSchema) match {
           // Initialize with a new MutableHistogram when we have more information about a row.
           case ColumnType.HistogramColumn => new TransientHistRow()
           case _ => new TransientRow(timestamp = 0, value = 0d)
         }
 
-        override def hasNext: Boolean = rows.hasNext
+        override def hasNext: Boolean = sourceRows.hasNext
 
         override def doNext(): RowReader = {
-          val next = rows.next()
+          val next = sourceRows.next()
           val timestamp = next.getLong(columnNo = 0)
           val sclrVal = scalarRangeVector.getValue(timestamp)
           valueColumnType(sourceSchema) match {
