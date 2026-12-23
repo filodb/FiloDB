@@ -478,6 +478,69 @@ class LongTimeRangePlannerSpec extends AnyFunSpec with Matchers with PlanValidat
         ep.lp shouldEqual lp
       }
     }
+
+    describe("explain plans with real raw and downsample cluster planners") {
+      // job and __name__ are this dataset's shard key columns; with these filters the plans hit shards 9 and 25
+      val shardKeyFilters = Seq(ColumnFilter("job", Filter.Equals("app")),
+                                ColumnFilter("__name__", Filter.Equals("foo")))
+      val filtersStr = "filters=List(ColumnFilter(job,Equals(app)), ColumnFilter(__name__,Equals(foo)))"
+      val raw = "ActorPlanDispatcher(Actor[akka://default/system/testProbe-1#0],raw)"
+      val ds = "ActorPlanDispatcher(Actor[akka://default/system/testProbe-1#0],downsample)"
+      val inProcess = "InProcessPlanDispatcher(filodb.core.query.QueryConfig@1)"
+
+      val rawClusterPlanner = new SingleClusterPlanner(dataset, schemas, mapperRef,
+        earliestRetainedTimestampFn = earliestRawTime, queryConfig, "raw")
+      val downsampleClusterPlanner = new SingleClusterPlanner(dataset, schemas, mapperRef,
+        earliestRetainedTimestampFn = earliestRawTime - 183.days.toMillis, queryConfig, "downsample")
+      val planner = new LongTimeRangePlanner(rawClusterPlanner, downsampleClusterPlanner, false,
+        earliestRawTime, latestDownsampleTime, disp, queryConfig, dataset)
+      def explain(lp: LogicalPlan): ExecPlan =
+        planner.materialize(lp, QueryContext(origQueryParams = promQlQueryParams.copy(promQl = "")))
+
+      def labelValuesTree(prefix: String, dispatcher: String, startMs: Long, endMs: Long): String =
+        s"""${prefix}E~LabelValuesDistConcatExec() on $dispatcher
+           |${prefix}-E~LabelValuesExec(shard=9, $filtersStr, col=List(cluster), limit=1000000, startMs=$startMs, endMs=$endMs) on $dispatcher
+           |${prefix}-E~LabelValuesExec(shard=25, $filtersStr, col=List(cluster), limit=1000000, startMs=$startMs, endMs=$endMs) on $dispatcher""".stripMargin
+      def seriesTree(dispatcher: String): String =
+        s"""E~PartKeysDistConcatExec() on $dispatcher
+           |-E~PartKeysExec(shard=9, $filtersStr, limit=1000000) on $dispatcher
+           |-E~PartKeysExec(shard=25, $filtersStr, limit=1000000) on $dispatcher""".stripMargin
+      def labelNamesTree(dispatcher: String, startMs: Long, endMs: Long): String =
+        s"""E~LabelNamesDistConcatExec() on $dispatcher
+           |-E~LabelNamesExec(shard=9, $filtersStr, limit=5, startMs=$startMs, endMs=$endMs) on $dispatcher
+           |-E~LabelNamesExec(shard=25, $filtersStr, limit=5, startMs=$startMs, endMs=$endMs) on $dispatcher""".stripMargin
+
+      it("should plan label values within raw retention on the raw cluster only") {
+        val ep = explain(LabelValues(Seq("cluster"), shardKeyFilters, recentStart, now))
+        validatePlan(ep, labelValuesTree("", raw, recentStart, now))
+      }
+
+      it("should plan label values older than raw retention on the downsample cluster only") {
+        val ep = explain(LabelValues(Seq("cluster"), shardKeyFilters, oldStart, oldEnd))
+        validatePlan(ep, labelValuesTree("", ds, oldStart, oldEnd))
+      }
+
+      it("should plan label values overlapping raw retention on both clusters, split at earliest raw time") {
+        val ep = explain(LabelValues(Seq("cluster"), shardKeyFilters, oldStart, now))
+        val expected =
+          s"""E~LabelValuesDistConcatExec() on $inProcess
+             |${labelValuesTree("-", raw, earliestRawTime, now)}
+             |${labelValuesTree("-", ds, oldStart, earliestRawTime)}""".stripMargin
+        validatePlan(ep, expected)
+      }
+
+      it("should plan series and label names older than raw retention on the downsample cluster only") {
+        validatePlan(explain(SeriesKeysByFilters(shardKeyFilters, fetchFirstLastSampleTimes = false, oldStart, oldEnd)),
+          seriesTree(ds))
+        validatePlan(explain(LabelNames(shardKeyFilters, oldStart, oldEnd)), labelNamesTree(ds, oldStart, oldEnd))
+      }
+
+      it("should plan series and label names overlapping raw retention on the raw cluster only") {
+        validatePlan(explain(SeriesKeysByFilters(shardKeyFilters, fetchFirstLastSampleTimes = false, oldStart, now)),
+          seriesTree(raw))
+        validatePlan(explain(LabelNames(shardKeyFilters, oldStart, now)), labelNamesTree(raw, oldStart, now))
+      }
+    }
   }
 
   it("tsCardinality should span to both downsample and raw for version 2") {
