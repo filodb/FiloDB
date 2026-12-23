@@ -22,6 +22,7 @@ import org.apache.arrow.flight.Location
 import filodb.coordinator.FilodbSettings
 import filodb.coordinator.flight.FiloDBMultiPartitionFlightProducer
 import filodb.coordinator.queryplanner.QueryPlanner
+import filodb.coordinator.v2.LocalNodeIdentity
 import filodb.core.metrics.{FilodbMetrics, MetricsHistogram}
 import filodb.core.query._
 import filodb.grpc.GrpcMultiPartitionQueryService
@@ -41,11 +42,18 @@ import filodb.query.exec.{ExecPlanWithClientParams, UnsupportedChunkSource}
  * @param filoSettings         FiloDB settings.
  * @param scheduler            Scheduler used to dispatch the exec plan
  * @param completionListener   Invoked after each request is completed.
+ * @param additionalServices   Other services to serve on the same port, like the ClusterV2 shard map service.
  */
 class PromQLGrpcServer(queryPlannerSelector: String => QueryPlanner,
                        filoSettings: FilodbSettings, scheduler: Scheduler,
-                       completionListener: QueryCompletionListener = QueryCompletionListener.NoOp)
+                       completionListener: QueryCompletionListener = QueryCompletionListener.NoOp,
+                       additionalServices: Seq[BindableService] = Nil)
   extends StrictLogging {
+
+  // for Java callers, which cannot use the default value of additionalServices
+  def this(queryPlannerSelector: String => QueryPlanner, filoSettings: FilodbSettings, scheduler: Scheduler,
+           completionListener: QueryCompletionListener) =
+    this(queryPlannerSelector, filoSettings, scheduler, completionListener, Nil)
 
   /**
    * Reports a finished request to the [[completionListener]]. Never throws.
@@ -63,9 +71,10 @@ class PromQLGrpcServer(queryPlannerSelector: String => QueryPlanner,
     }
   }
 
-  private val port  = if (filoSettings.grpcPortList.isDefined && filoSettings.localhostOrdinal.isDefined) {
-    val ordinal = filoSettings.localhostOrdinal.get
-    filoSettings.grpcPortList.get(ordinal)
+  // localhost-ordinal, or the ordinal of an emulated stateful set hostname, picks this node's port in local setups
+  private val configuredOrdinal = LocalNodeIdentity.configuredOrdinal(filoSettings)
+  private val port  = if (filoSettings.grpcPortList.isDefined && configuredOrdinal.isDefined) {
+    filoSettings.grpcPortList.get(configuredOrdinal.get)
   } else if (filoSettings.allConfig.hasPath("filodb.grpc.bind-grpc-port")) {
       filoSettings.allConfig.getInt("filodb.grpc.bind-grpc-port")
   } else {
@@ -86,7 +95,7 @@ class PromQLGrpcServer(queryPlannerSelector: String => QueryPlanner,
       //.executor(scheduler)
       .addService(new PromQLGrpcService())
     val s2 = if (flightMultiPartitionServerEnabled) s1.addService(makeFlightBindableService()) else s1
-    s2.build()
+    additionalServices.foldLeft(s2)(_.addService(_)).build()
   }
 
   val queryConfig = QueryConfig(filoSettings.allConfig.getConfig("filodb.query"))

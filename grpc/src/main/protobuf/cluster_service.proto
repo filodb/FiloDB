@@ -1,0 +1,40 @@
+syntax="proto3";
+
+package filodb.grpc;
+
+option java_outer_classname = "GrpcClusterService";
+option java_generate_equals_and_hash = true;
+
+// Identity a FiloDB node derives for itself from its own environment (hostname and config), independent of the
+// address the caller used to reach it. The caller compares it with the identity it expected at that address: when
+// DNS or a load balancer routes the call to a different pod, the two disagree and the caller must not trust the
+// shard state reported by that pod.
+message NodeIdentity {
+  string hostname       = 1; // short hostname of the node, i.e. the pod name in a k8s stateful set: filodb-raw-tsdb1-5
+  int32 ordinal         = 2; // ordinal the node assigned itself, which decides the shards it ingests; -1 if unknown
+  string partitionName  = 3; // filodb.deployment-partition-name, e.g. tsdb1
+  string clusterType    = 4; // filodb.cluster-type, e.g. raw, downsample
+  string akkaAddress    = 5; // host:port the node advertises for akka remoting
+  uint64 startTimeMs    = 6; // start time of the node process, changes on every restart
+}
+
+message GetShardMapRequest {
+  string dataset = 1;
+}
+
+// Same content as the ShardMapperV2 reply of the GetShardMapV2 akka call, plus the identity of the responding node.
+message GetShardMapResponse {
+  NodeIdentity identity   = 1;
+  // False if the dataset is not set up on the node (yet); the fields below are then unset.
+  bool datasetFound       = 2;
+  uint32 numNodes         = 3;
+  uint32 numShards        = 4;
+  string hostNameFormat   = 5;
+  // One bit per shard, 1 if the shard is active. Most significant bit first: shard 0 is bit 7 of byte 0.
+  bytes shardState        = 6;
+}
+
+service ClusterService {
+  // Returns the node's view of the shard status of the whole cluster, together with the node's identity.
+  rpc getShardMap(GetShardMapRequest) returns (GetShardMapResponse);
+}

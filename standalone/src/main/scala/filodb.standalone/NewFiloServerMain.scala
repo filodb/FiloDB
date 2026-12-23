@@ -12,7 +12,7 @@ import filodb.coordinator._
 import filodb.coordinator.client.LocalClient
 import filodb.coordinator.flight.FiloDBSinglePartitionFlightProducer
 import filodb.coordinator.queryplanner.SingleClusterPlanner
-import filodb.coordinator.v2.{FiloDbClusterDiscovery, NewNodeCoordinatorActor}
+import filodb.coordinator.v2.{ClusterGrpcService, FiloDbClusterDiscovery, NewNodeCoordinatorActor}
 import filodb.core.{DatasetRef, GlobalConfig, GlobalScheduler}
 import filodb.core.memstore.FiloSchedulers
 import filodb.core.metadata.{Dataset, Schemas}
@@ -56,7 +56,7 @@ object NewFiloServerMain extends StrictLogging {
 
       val filoHttpServer = new FiloHttpServer(system, settings)
       filoHttpServer.start(nodeCoordinatorActor, nodeCoordinatorActor, true)
-      startGrpcServer(settings, nodeCoordinatorActor)
+      startGrpcServer(settings, nodeCoordinatorActor, clusterDiscovery)
       SimpleProfiler.launch(allConfig.getConfig("filodb.profiler"))
       KamonShutdownHook.registerShutdownHook()
 
@@ -66,7 +66,8 @@ object NewFiloServerMain extends StrictLogging {
     }
   }
 
-  private def startGrpcServer(settings: FilodbSettings, coordinatorActor: ActorRef): Unit = {
+  private def startGrpcServer(settings: FilodbSettings, coordinatorActor: ActorRef,
+                              clusterDiscovery: FiloDbClusterDiscovery): Unit = {
       if (settings.config.getBoolean("grpc.start-grpc-service")) {
         val client = new LocalClient(coordinatorActor)
         // TODO: Remove hardcoding
@@ -78,8 +79,12 @@ object NewFiloServerMain extends StrictLogging {
             val planner = new SingleClusterPlanner(new Dataset(dsRef.dataset, Schemas.promCounter), Schemas.global,
               shardMapper,
               earliestRetainedTimestampFn = 0, queryConfig, "raw")
+            val clusterServices =
+              if (settings.config.getBoolean("grpc.cluster-service-enabled")) {
+                Seq(ClusterGrpcService(settings, clusterDiscovery))
+              } else Nil
             val promQLGrpcServer = new PromQLGrpcServer(_ => planner, settings,
-              GlobalScheduler.globalImplicitScheduler)
+              GlobalScheduler.globalImplicitScheduler, additionalServices = clusterServices)
             Runtime.getRuntime.addShutdownHook(new Thread() {
               override def run(): Unit = {
                 promQLGrpcServer.stop()

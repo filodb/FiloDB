@@ -55,6 +55,8 @@ final class FilodbSettings(val conf: Config) {
   // in production settings, filodb.grpc.bind-grpc-port is expected to be used
   lazy val grpcPortList = config.as[Option[Seq[Int]]]("cluster-discovery.grpc-port-list")
   lazy val localhostOrdinal = config.as[Option[Int]]("cluster-discovery.localhost-ordinal")
+  // used for development/testing only: stands in for the machine hostname, e.g. to emulate a k8s stateful set pod
+  lazy val localhostHostname = config.as[Option[String]]("cluster-discovery.localhost-hostname")
 
   lazy val minNumNodes = config.as[Option[Int]]("min-num-nodes-in-cluster")
 
