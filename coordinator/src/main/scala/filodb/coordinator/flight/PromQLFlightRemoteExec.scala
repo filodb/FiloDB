@@ -26,7 +26,7 @@ case class PromQLFlightRemoteExec(queryContext: QueryContext,
   def grpcRequest: Request = {
     Request.newBuilder()
       .setQueryParams(queryContext.origQueryParams.asInstanceOf[PromQlQueryParams].toProto)
-      .setPlannerParams(queryContext.plannerParams.copy(processMultiPartition = false).toProto)
+      .setPlannerParams(remotePlannerParams.toProto)
       .setPlannerSelector(plannerSelector)
       .setFlightResponseAcceptVersion(FlightQueryResultStreaming.ACCEPT_RESPONSE_VERSION1)
       .build()

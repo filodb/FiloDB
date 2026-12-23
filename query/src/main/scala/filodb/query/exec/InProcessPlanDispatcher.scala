@@ -45,8 +45,7 @@ case class InProcessPlanDispatcher(queryConfig: QueryConfig) extends PlanDispatc
                               catchMultipleLockSetErrors = true,
                               flightAllocator = plan.querySession.flightAllocator,
                               preventRangeVectorSerialization = plan.clientParams.preventRangeVectorSerialization)
-      plan.execPlan.execute(source, querySession)
-        .timeout(plan.clientParams.deadlineMs.milliseconds)
+      executeWithinDeadline(plan, source, querySession)
         // skip closing flight allocator since it is owned by caller and simply passed down
         .guarantee(Task.eval {
           if (querySession.preventRangeVectorSerialization) {
@@ -77,6 +76,19 @@ case class InProcessPlanDispatcher(queryConfig: QueryConfig) extends PlanDispatc
          }
       }
     }
+  }
+
+  /**
+   * Runs the plan bounded by the time left since submitTime, like ActorPlanDispatcher, rather than a full deadline
+   * counted from when this task starts, which would give every in-process level a fresh timeout.
+   * An already expired deadline raises the same TimeoutException as .timeout, so callers handle both alike.
+   */
+  private def executeWithinDeadline(plan: ExecPlanWithClientParams, source: ChunkSource, querySession: QuerySession)
+                                   (implicit sched: Scheduler): Task[QueryResponse] = Task.defer {
+    val elapsed = System.currentTimeMillis() - plan.execPlan.queryContext.submitTime
+    val remaining = plan.clientParams.deadlineMs - elapsed
+    if (remaining < 1) Task.raiseError(new TimeoutException(s"No time left to run after $elapsed ms"))
+    else plan.execPlan.execute(source, querySession).timeout(remaining.milliseconds)
   }
 
   private def extractPartition(hostname: String): String = {

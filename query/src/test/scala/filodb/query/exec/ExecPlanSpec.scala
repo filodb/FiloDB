@@ -1,10 +1,12 @@
 package filodb.query.exec
 
+import java.util.concurrent.atomic.AtomicInteger
+
 import com.typesafe.config.ConfigFactory
 import filodb.core.memstore.{FixedMaxPartitionsEvictionPolicy, TimeSeriesMemStore}
 import filodb.core.metadata.Column.ColumnType
 import filodb.core.query.NoCloseCursor.NoCloseCursor
-import filodb.core.DatasetRef
+import filodb.core.{DatasetRef, QueryTimeoutException}
 import filodb.core.query.{ColumnInfo, CustomRangeVectorKey, PerQueryLimits, PlannerParams, QueryConfig, QueryContext, QuerySession, QueryStats, RangeParams, RangeVector, RangeVectorCursor, RangeVectorKey, ResultSchema, RvRange, SamplesScannedConfig, SerializedRangeVector, TransientHistRow, TransientRow}
 import filodb.core.store.{ChunkSource, InMemoryMetaStore, NullColumnStore}
 import filodb.memory.format.vectors.{GeometricBuckets, HistogramBuckets, LongHistogram}
@@ -314,6 +316,45 @@ class ExecPlanSpec extends AnyFunSpec with Matchers with ScalaFutures {
         assert(false, "expected QueryResult got " + error)
     }
 
+  }
+
+  describe("deadline checks while serializing result range vectors") {
+    // Lazy RVs whose rows() takes 50 ms each, so 100 of them run far past a 500 ms timeout
+    def slowRvs(rowsCalls: AtomicInteger): Seq[RangeVector] = (0 until 100).map { i =>
+      new RangeVector {
+        override def key: RangeVectorKey = CustomRangeVectorKey(Map("i".utf8 -> i.toString.utf8))
+        override def rows(): RangeVectorCursor = {
+          rowsCalls.incrementAndGet()
+          Thread.sleep(50)
+          new NoCloseCursor(Iterator(new TransientRow(1000L, i.toDouble)))
+        }
+        override def outputRange: Option[RvRange] = None
+      }
+    }
+    val schema = ResultSchema(Seq(ColumnInfo("timestamp", ColumnType.TimestampColumn),
+                                  ColumnInfo("value", ColumnType.DoubleColumn)), 1)
+    def qContext: QueryContext = QueryContext(plannerParams = PlannerParams(queryTimeoutMillis = 500))
+
+    it("should stop serializing once the query is past its deadline") {
+      val rowsCalls = new AtomicInteger(0)
+      val plan = makeFixedLeafExecPlan(slowRvs(rowsCalls), schema, qContext)
+      plan.execute(memStore, querySession).runToFuture.futureValue match {
+        case QueryError(_, _, t: QueryTimeoutException) => t.timedOutAt should startWith("serialize-")
+        case other => fail(s"expected a QueryTimeoutException, got $other")
+      }
+      rowsCalls.get() should be < 50
+    }
+
+    it("should stop serializing a streaming result once the query is past its deadline") {
+      val rowsCalls = new AtomicInteger(0)
+      val plan = makeFixedLeafExecPlan(slowRvs(rowsCalls), schema, qContext)
+      // executeStreaming fails the stream; callers (QueryActor) turn the failure into a StreamQueryError
+      plan.executeStreaming(memStore, querySession).toListL.attempt.runToFuture.futureValue match {
+        case Left(t: QueryTimeoutException) => t.timedOutAt should startWith("serialize-")
+        case other => fail(s"expected the stream to fail with a QueryTimeoutException, got $other")
+      }
+      rowsCalls.get() should be < 50
+    }
   }
 
   describe("samples-scanned accounting tests") {
