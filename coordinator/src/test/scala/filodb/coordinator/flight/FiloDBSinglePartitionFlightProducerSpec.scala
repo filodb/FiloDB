@@ -260,7 +260,8 @@ class FiloDBSinglePartitionFlightProducerSpec extends AnyFunSpec with Matchers w
         val rows = rv.rows().map(_.getString(0)).toList
         rows
       }
-      rvRows3 shouldEqual List(List("host1", "host2"))
+      // The order of label values is not defined, so sort before the comparison.
+      rvRows3.map(_.sorted) shouldEqual List(List("host1", "host2"))
 
       qRes3.result.head.asInstanceOf[ArrowSerializedRangeVector].vsrs.foreach(_.close())
 //      println(allocator.toVerboseString)
