@@ -92,6 +92,30 @@ final class QueryActor(memStore: TimeSeriesStore,
   private val queryErrors = FilodbMetrics.counter("queryactor-query-errors", tags)
   private val numRejectedPlans = FilodbMetrics.counter("circuit-breaker-num-rejected-plans", tags)
   private val execPlanLatency = FilodbMetrics.timeHistogram("queryactor-execplan-latency", TimeUnit.NANOSECONDS, tags)
+  // Replies to a remote caller too large for one Akka remoting message: size as sent (serialized and lz4-compressed)
+  // over akka.remote.netty.tcp.maximum-frame-size minus filodb.query.reply-size-check.envelope-margin.
+  private val oversizedReplies = FilodbMetrics.counter("queryactor-oversized-replies", tags)
+  // Only replies estimated near the frame size are measured; these show how often that happens and what it costs
+  private val replySizeCheckLatency =
+    FilodbMetrics.timeHistogram("queryactor-reply-size-check-latency", TimeUnit.NANOSECONDS, tags)
+  private val measuredReplyBytes = FilodbMetrics.histogram("queryactor-measured-reply-bytes", tags)
+
+  // Fails results that are too large for one Akka remoting message, instead of letting Akka drop them silently
+  private val replySizeGuard = AkkaReplySizeGuard(context.system, (bytes, nanos) => {
+    replySizeCheckLatency.record(nanos)
+    measuredReplyBytes.record(bytes)
+  })
+
+  /**
+   * Returns what to send to `replyTo`: the response itself, or a replacement if it is a result too large for Akka
+   * remoting to deliver (see [[ReplySizeGuard]]).
+   */
+  private def replyThatFits(response: QueryResponse, replyTo: ActorRef, plan: ExecPlan): QueryResponse = {
+    val checked = replySizeGuard.check(response, AkkaReplySizeGuard.destination(replyTo), plan.getClass.getSimpleName,
+                                       plan.queryContext.plannerParams.allowPartialResults)
+    if (checked ne response) oversizedReplies.increment()
+    checked
+  }
 
   private val streamResultsEnabled = config.getBoolean("filodb.query.streaming-query-results-enabled")
   private val circuitBreakerEnabled = config.getBoolean("filodb.query.circuit-breaker.enabled")
@@ -157,12 +181,13 @@ final class QueryActor(memStore: TimeSeriesStore,
           q.execute(memStore, querySession)(queryScheduler)
             .onErrorHandle { t =>
               QueryError(q.queryContext.queryId, querySession.queryStats, t)
-            }.map { res =>
+            }.map { executed =>
               // Avoiding the assert when the InProcessPlanDispatcher is used. As it runs
               // the query on the current/Actor thread instead of the scheduler
               if (!q.dispatcher.isInstanceOf[InProcessPlanDispatcher]) {
                 FiloSchedulers.assertThreadName(QuerySchedName)
               }
+              val res = replyThatFits(executed, replyTo, q)
               replyTo ! res
               res match {
                 case e: QueryError =>
@@ -235,7 +260,7 @@ final class QueryActor(memStore: TimeSeriesStore,
           val res = queryPlanner.dispatchStreamingExecPlan(execPlan, querySession,
                                                            Kamon.currentSpan())(queryScheduler, 30.seconds)
           queryengine.Utils.streamToFatQueryResponse(q.qContext, res).runToFuture(queryScheduler).onComplete {
-            case Success(resp) => replyTo ! resp
+            case Success(resp) => replyTo ! replyThatFits(resp, replyTo, execPlan)
             case Failure(e) => replyTo ! QueryError(q.qContext.queryId, QueryStats(), e)
           }(queryScheduler)
         } else {
