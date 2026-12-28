@@ -209,7 +209,8 @@ class Downsampler(settings: DownsamplerSettings) extends Serializable {
 
     val downsamplePeriodStr = java.time.Instant.ofEpochMilli(userTimeStart).toString
 
-    val batchDownsampler = new BatchDownsampler(settings, userTimeStart, userTimeEndExclusive)
+    val runStats = PartitionRunStats.register(spark)
+    val batchDownsampler = new BatchDownsampler(settings, userTimeStart, userTimeEndExclusive, Some(runStats))
     val batchExporter = new BatchExporter(settings, userTimeStart, userTimeEndExclusive)
 
     DownsamplerContext.dsLogger.info(s"This is the Downsampling driver. Starting downsampling job " +
@@ -319,6 +320,7 @@ class Downsampler(settings: DownsamplerSettings) extends Serializable {
       }
     }
 
+    reportPartitionRunSummary(runStats, downsamplePeriodStr)
     DownsamplerContext.dsLogger.info(s"Chunk Downsampling Driver completed successfully for downsample period " +
       s"$downsamplePeriodStr")
     val jobCompleted = FilodbMetrics.counter("chunk-migration-completed",
@@ -332,6 +334,27 @@ class Downsampler(settings: DownsamplerSettings) extends Serializable {
     if (settings.shouldSleepForMetricsFlush)
       Thread.sleep(62000) // quick & dirty hack to ensure that the completed metric gets published
     spark
+  }
+
+  /**
+    * Failures of individual partitions are caught and logged by the executors, so the run itself still succeeds.
+    * Log a single summary line and publish the totals from the driver so that they can be alerted on.
+    * The job is intentionally not failed here.
+    * The gauges have no per-run tags, they hold the totals of the latest run.
+    */
+  private def reportPartitionRunSummary(runStats: PartitionRunStats, downsamplePeriodStr: String): Unit = {
+    val encountered = runStats.encountered.value.longValue
+    val failed = runStats.failed.value.longValue
+    val msg = s"Downsampling run summary for downsample period $downsamplePeriodStr " +
+      s"rawDataset=${settings.rawDatasetName} partitionsEncountered=$encountered partitionsFailed=$failed"
+    if (failed > 0) {
+      DownsamplerContext.dsLogger.warn(s"$msg. Some partitions were NOT downsampled, " +
+        s"see executor logs 'Error occurred when downsampling partition' for the schema and exception")
+    } else {
+      DownsamplerContext.dsLogger.info(msg)
+    }
+    FilodbMetrics.gauge("chunk-downsampler-run-partitions-encountered").update(encountered)
+    FilodbMetrics.gauge("chunk-downsampler-run-partitions-failed").update(failed)
   }
 
 }
