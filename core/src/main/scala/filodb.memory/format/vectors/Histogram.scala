@@ -698,6 +698,20 @@ sealed trait HistogramBuckets {
     tops
   }
 
+  /**
+   * True when other has the same number of buckets with the same bucket tops, regardless of bucket scheme type.
+   * Does not allocate.
+   */
+  final def sameBucketTops(other: HistogramBuckets): Boolean = {
+    if (numBuckets != other.numBuckets) return false
+    var b = 0
+    while (b < numBuckets) {
+      if (bucketTop(b) != other.bucketTop(b)) return false
+      b += 1
+    }
+    true
+  }
+
   final def bucketSet: debox.Set[Double] = {
     val tops = debox.Set.empty[Double]
     cforRange { 0 until numBuckets } { b =>
@@ -833,7 +847,7 @@ final case class GeometricBuckets(firstBucket: Double,
 
   override def similarForMath(other: HistogramBuckets): Boolean = {
     other match {
-      case c: CustomBuckets => c.allBucketTops.sameElements(other.allBucketTops)
+      case c: CustomBuckets => sameBucketTops(c)
       case _                => this == other
     }
   }
@@ -1098,7 +1112,7 @@ final case class CustomBuckets(les: Array[Double]) extends HistogramBuckets {
 
   override def similarForMath(other: HistogramBuckets): Boolean = {
     other match {
-      case g: GeometricBuckets  => g.allBucketTops.sameElements(other.allBucketTops)
+      case g: GeometricBuckets  => sameBucketTops(g)
       case _                    => this == other
     }
   }

@@ -82,6 +82,34 @@ class HistogramTest extends NativeVectorTest {
       HistogramBuckets(writeBuf, HistFormat_OtelExp_Delta) shouldEqual buckets4
 
     }
+
+    it("similarForMath should compare bucket tops across Geometric and Custom schemes") {
+      val geom = GeometricBuckets(5.0, 3.0, 4)                         // 5, 15, 45, 135
+      val sameTops = CustomBuckets(Array(5.0, 15.0, 45.0, 135.0))
+      val otherTops = CustomBuckets(Array(5.0, 15.0, 45.0, 100.0))
+      val fewer = CustomBuckets(Array(5.0, 15.0))
+      val more = CustomBuckets(Array(5.0, 15.0, 45.0, 135.0, 405.0))
+
+      geom.similarForMath(sameTops) shouldEqual true
+      sameTops.similarForMath(geom) shouldEqual true
+      Seq(otherTops, fewer, more).foreach { c =>
+        geom.similarForMath(c) shouldEqual false
+        c.similarForMath(geom) shouldEqual false
+      }
+    }
+
+    it("adding histograms with mixed Geometric and Custom schemes of different sizes should not throw") {
+      val geom8 = GeometricBuckets(2.0, 2.0, 8)
+      val custom4 = CustomBuckets(Array(1.0, 5.0, 10.0, Double.PositiveInfinity))
+      val sum = MutableHistogram(geom8, Array.fill(8)(1.0))
+      sum.add(MutableHistogram(custom4, Array.fill(4)(2.0)))
+      // Different schemes cannot be added: the result is NaN, as for any other scheme mismatch
+      sum.values.forall(_.isNaN) shouldEqual true
+
+      val sum2 = MutableHistogram(custom4, Array.fill(4)(1.0))
+      sum2.add(MutableHistogram(geom8, Array.fill(8)(2.0)))
+      sum2.values.forall(_.isNaN) shouldEqual true
+    }
   }
 
   describe("Histogram") {

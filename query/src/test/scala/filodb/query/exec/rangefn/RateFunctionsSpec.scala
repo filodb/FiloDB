@@ -422,8 +422,7 @@ class RateFunctionsSpec extends RawDataWindowingSpec {
       }
     }
     val buckets8 = bv.GeometricBuckets(2.0, 2.0, 8)
-    // Not CustomBuckets: GeometricBuckets/CustomBuckets.similarForMath wrongly treat any mix of the two as similar
-    val buckets4 = bv.GeometricBuckets(1.0, 3.0, 4)
+    val buckets4 = bv.CustomBuckets(Array(1.0, 5.0, 10.0, Double.PositiveInfinity))
     val windows = Seq(histRows(100000L, 4, buckets8),
                       histRows(140000L, 4, buckets4, offset = 4),
                       histRows(180000L, 4, buckets8, offset = 8))
