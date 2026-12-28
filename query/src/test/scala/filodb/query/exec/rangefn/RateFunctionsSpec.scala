@@ -6,7 +6,7 @@ import filodb.core.memstore.{TimeSeriesPartition, WriteBufferPool}
 import filodb.core.metadata.Dataset
 import filodb.core.query.{TransientHistRow, TransientRow}
 import filodb.memory.format.{vectors => bv}
-import filodb.memory.format.vectors.{LongHistogram, MutableHistogram}
+import filodb.memory.format.vectors.{HistogramWithBuckets, LongHistogram, MutableHistogram}
 import filodb.query.exec.{ChunkedWindowIteratorD, ChunkedWindowIteratorH, QueueBasedWindow}
 import filodb.query.util.IndexedArrayQueue
 
@@ -329,6 +329,40 @@ class RateFunctionsSpec extends RawDataWindowingSpec {
       answer.bucketValue(b) shouldEqual expected.bucketValue(b) +- errorOk
     }
 }
+
+  it("should compute rate for Histogram RVs over many windows reusing one HistRateFunction, with drop") {
+    val (data, rv) = MachineMetricsData.histogramRV(100000L, numSamples=7, pool=histBufferPool, ds=promHistDS)
+    // Inject the original data again 70s later, which means a counter drop
+    val part = rv.partition.asInstanceOf[TimeSeriesPartition]
+    val dropData = data.map(d => (d.head.asInstanceOf[Long] + 70000L) +: d.drop(1))
+    val container = MachineMetricsData.records(promHistDS, dropData).records
+    val bh = MachineMetricsData.histIngestBH
+    container.iterate(promHistDS.ingestionSchema).foreach { row => part.ingest(0, row, bh,
+      createChunkAtFlushBoundary = false, flushIntervalMillis = Option.empty, acceptDuplicateSamples = false) }
+    part.switchBuffers(bh, encode = true)
+
+    val start = 125000L
+    val step = 10000L
+    val end = 235000L
+    val window = 35000L
+
+    // Read each emitted histogram before advancing: it is reused for the next window
+    val it = new ChunkedWindowIteratorH(rv, start, step, end, window, new HistRateFunction, querySession)
+    val results = it.map { r =>
+      val h = r.getHistogram(1).asInstanceOf[HistogramWithBuckets]
+      (r.getLong(0), (0 until h.numBuckets).map(h.bucketTop), (0 until h.numBuckets).map(h.bucketValue))
+    }.toList
+    results.size shouldEqual ((end - start) / step + 1)
+    results.map(_._3.head).distinct.size should be > 1   // windows really differ
+
+    // Each window must match a fresh function computing only that window
+    results.foreach { case (ts, tops, values) =>
+      val single = new ChunkedWindowIteratorH(rv, ts, step, ts, window, new HistRateFunction, querySession)
+      val expected = single.next().getHistogram(1).asInstanceOf[HistogramWithBuckets]
+      tops shouldEqual (0 until expected.numBuckets).map(expected.bucketTop)
+      values shouldEqual (0 until expected.numBuckets).map(expected.bucketValue)
+    }
+  }
 
   it ("irate should work when start and end are outside window") {
     val startTs = 8071950L

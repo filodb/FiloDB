@@ -427,6 +427,22 @@ final case class LongHistogram(var buckets: HistogramBuckets, var values: Array[
     System.arraycopy(other.values, 0, values, 0, values.size)
   }
 
+  /**
+   * Makes this histogram equal to other (same bucket scheme and values), reusing this histogram's storage when
+   * the number of buckets is unchanged. Unlike populateFrom, the bucket schemes need not match.
+   * Used to keep long lived buffers instead of allocating a new histogram for each window or step.
+   * Base2ExpHistogramBuckets are mutable, so they are copied instead of aliased when the scheme changes.
+   */
+  final def setFrom(other: LongHistogram): Unit = {
+    other.buckets match {
+      case nb: Base2ExpHistogramBuckets => if (!nb.similarForMath(buckets)) buckets = nb.copy()
+      case nb                           => buckets = nb
+    }
+    val n = buckets.numBuckets
+    if (values.length != n) values = new Array[Long](n)
+    System.arraycopy(other.values, 0, values, 0, n)
+  }
+
   def copy(): LongHistogram = {
     val newHist = LongHistogram.empty(buckets)
     newHist.populateFrom(this)
@@ -443,6 +459,12 @@ object LongHistogram {
 
   def empty(bucketDef: HistogramBuckets): LongHistogram =
     LongHistogram(bucketDef, new Array[Long](bucketDef.numBuckets))
+
+  /**
+   * A new zero bucket histogram meant to be filled with setFrom / CounterHistogramReader.correctedValueInto.
+   * Unlike LongHistogram.empty, it is not shared, so it is safe to mutate.
+   */
+  def reusable(): LongHistogram = LongHistogram(HistogramBuckets.emptyBuckets, new Array[Long](0))
 }
 
 /**
@@ -509,6 +531,12 @@ final case class MutableHistogram(var buckets: HistogramBuckets,
     adoptBuckets(newBuckets)
     java.util.Arrays.fill(values, Double.NaN)
   }
+
+  /**
+   * Switches this histogram to the newBuckets scheme, reusing storage where possible, so the caller can then write
+   * every value. Values content is unspecified afterwards: the caller must overwrite all numBuckets values.
+   */
+  final def reshape(newBuckets: HistogramBuckets): Unit = adoptBuckets(newBuckets)
 
   /**
    * Switches to the newBuckets scheme and sizes values to match; values content is unspecified afterwards.

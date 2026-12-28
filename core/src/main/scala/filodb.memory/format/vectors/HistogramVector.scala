@@ -636,7 +636,21 @@ class RowHistogramReader(val acc: MemoryReader, histVect: Ptr.U8) extends Histog
 final case class HistogramCorrection(lastValue: LongHistogram, correction: LongHistogram) extends CorrectionMeta
 
 trait CounterHistogramReader extends HistogramReader with CounterVectorReader {
-  def correctedValue(n: Int, meta: CorrectionMeta): HistogramWithBuckets
+  /**
+   * Writes the counter corrected histogram at row n into `into`, replacing its previous contents and reusing its
+   * storage when possible.  The reader does not retain `into`.
+   */
+  def correctedValueInto(n: Int, meta: CorrectionMeta, into: LongHistogram): Unit
+
+  /**
+   * Returns the counter corrected histogram at row n as a newly allocated histogram that this reader does not
+   * retain.  Prefer correctedValueInto in per step / per window code.
+   */
+  final def correctedValue(n: Int, meta: CorrectionMeta): HistogramWithBuckets = {
+    val h = LongHistogram.reusable()
+    correctedValueInto(n, meta, h)
+    h
+  }
 }
 case class EmptyHistogramException(message: String) extends IllegalArgumentException(message)
 
@@ -736,21 +750,20 @@ class SectDeltaHistogramReader(acc2: MemoryReader, histVect: Ptr.U8)
     HistogramCorrection(apply(length - 1).asInstanceOf[LongHistogram].copy(), correction)
   }
 
-  def correctedValue(n: Int, meta: CorrectionMeta): HistogramWithBuckets = {
-    // Get the raw histogram value -- COPY it as we need to modify it, and also
-    // calling corrections below might modify the temporary value
-    val h = apply(n).asInstanceOf[LongHistogram].copy()
+  def correctedValueInto(n: Int, meta: CorrectionMeta, into: LongHistogram): Unit = {
+    // Get the raw histogram value -- COPY it into `into` first, as we need to modify it, and also
+    // calling corrections below might modify the temporary value returned by apply
+    into.setFrom(apply(n).asInstanceOf[LongHistogram])
 
     // Apply any necessary corrections
     corrections.foreach { case (ci, corr) =>
-      if (ci <= n) h.add(corr)
+      if (ci <= n) into.add(corr)
     }
 
     // Plus any carryover previous corrections
     meta match {
-      case NoCorrection                 => h
-      case HistogramCorrection(_, corr) => h.add(corr)
-                                           h
+      case NoCorrection                 =>
+      case HistogramCorrection(_, corr) => into.add(corr)
     }
   }
 }

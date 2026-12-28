@@ -486,4 +486,40 @@ class HistogramVectorTest extends NativeVectorTest {
     incr5.add(correction2)
     reader.correctedValue(5, meta1) shouldEqual incr5
   }
+
+  it("correctedValueInto should reuse the target buffer and match correctedValue for every row") {
+    val appender2 = HistogramVector.appendingSect(memFactory, 1024)
+    incrHistBuckets.foreach { rawBuckets =>
+      BinaryHistogram.writeDelta(bucketScheme, rawBuckets.map(_.toLong), buffer)
+      appender2.addData(buffer) shouldEqual Ack
+    }
+    incrHistBuckets.foreach { rawBuckets =>
+      BinaryHistogram.writeDelta(bucketScheme, rawBuckets.map(_.toLong + 15L), buffer)
+      appender2.addData(buffer) shouldEqual Ack
+    }
+    val reader = appender2.reader.asInstanceOf[CounterHistogramReader]
+    val meta1 = HistogramCorrection(correction1, correction2.copy())
+
+    val into = LongHistogram.reusable()
+    var valuesArray: Array[Long] = null
+    for { meta <- Seq(NoCorrection, meta1)
+          n    <- 0 until incrHistBuckets.length * 2 } {
+      reader.correctedValueInto(n, meta, into)
+      into shouldEqual reader.correctedValue(n, meta)
+      // storage is allocated once for the bucket scheme and then reused
+      if (valuesArray == null) valuesArray = into.values else (into.values eq valuesArray) shouldEqual true
+    }
+  }
+
+  it("LongHistogram.setFrom should adopt a different bucket scheme and size") {
+    val h = LongHistogram.reusable()
+    val small = LongHistogram(CustomBuckets(Array(1.0, 2.0)), Array(3L, 4L))
+    h.setFrom(lastIncrHist)
+    h shouldEqual lastIncrHist
+    (h.values eq lastIncrHist.values) shouldEqual false
+    h.setFrom(small)
+    h shouldEqual small
+    h.setFrom(lastIncrHist)
+    h shouldEqual lastIncrHist
+  }
 }

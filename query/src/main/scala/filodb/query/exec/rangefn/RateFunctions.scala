@@ -332,6 +332,15 @@ abstract class HistogramRateFunctionBase extends CounterChunkedRangeFunction[Tra
   var highestTime = 0L
   var highestValue: bv.HistogramWithBuckets = bv.HistogramWithBuckets.empty
 
+  // Storage owned by this function and reused across windows, so computing a window doesn't allocate in steady state.
+  // lowestValue / highestValue are either the shared HistogramWithBuckets.empty (not set yet in this window) or
+  // lowestBuf / highestBuf respectively. They must be separate buffers since both are read in apply().
+  private val lowestBuf = bv.LongHistogram.reusable()
+  private val highestBuf = bv.LongHistogram.reusable()
+  // The emitted rate histogram is overwritten by the next window: consumers must use or copy it before advancing
+  // the iterator, which they already must do for the reused sampleToEmit row.
+  private val rateHist = bv.MutableHistogram.reusable()
+
   def isCounter: Boolean
   def isRate: Boolean
 
@@ -352,11 +361,13 @@ abstract class HistogramRateFunctionBase extends CounterChunkedRangeFunction[Tra
         numSamples += endRowNum - startRowNum + 1
         if (startTime < lowestTime) {
           lowestTime = startTime
-          lowestValue = histReader.correctedValue(startRowNum, correctionMeta)
+          histReader.correctedValueInto(startRowNum, correctionMeta, lowestBuf)
+          lowestValue = lowestBuf
         }
         if (endTime > highestTime) {
           highestTime = endTime
-          highestValue = histReader.correctedValue(endRowNum, correctionMeta)
+          histReader.correctedValueInto(endRowNum, correctionMeta, highestBuf)
+          highestValue = highestBuf
         }
       }
     case other: CounterVectorReader =>
@@ -367,21 +378,22 @@ abstract class HistogramRateFunctionBase extends CounterChunkedRangeFunction[Tra
       // NOTE: It seems in order to match previous code, we have to adjust the windowStart by -1 so it's "inclusive"
       // TODO: handle case where schemas are different and we need to interpolate schemas
       if (highestValue.buckets == lowestValue.buckets) {
-        val rateArray = new Array[Double](lowestValue.numBuckets)
+        rateHist.reshape(lowestValue.buckets)
+        val rateArray = rateHist.values
 
         val curWindowStart = if (FiloQueryConfig.isInclusiveRange)
                                 windowStart
                              else
                                 windowStart - 1
 
-        cforRange { 0 until rateArray.size } { b =>
+        cforRange { 0 until rateHist.numBuckets } { b =>
           rateArray(b) = RateFunctions.extrapolatedRate(
                           curWindowStart, windowEnd, numSamples,
                            lowestTime, lowestValue.bucketValue(b),
                            highestTime, highestValue.bucketValue(b),
                            isCounter, isRate)
         }
-        sampleToEmit.setValues(windowEnd, bv.MutableHistogram(lowestValue.buckets, rateArray))
+        sampleToEmit.setValues(windowEnd, rateHist)
       } else if (highestValue.buckets.isInstanceOf[Base2ExpHistogramBuckets] &&
                  lowestValue.buckets.isInstanceOf[Base2ExpHistogramBuckets]) {
         // Assume highestValue.buckets.scale <= lowestValue.buckets.scale since client always
@@ -390,6 +402,7 @@ abstract class HistogramRateFunctionBase extends CounterChunkedRangeFunction[Tra
         val lvb = lowestValue.buckets.asInstanceOf[Base2ExpHistogramBuckets]
         if (hvb.canAccommodate(lvb)) {
           // TODO then handle rate calculation for different bucket scheme (due to difference in scale or buckets)
+          // Cumulative exponential histograms are not supported yet
           ???
         } else {
           sampleToEmit.setValues(windowEnd, bv.HistogramWithBuckets.empty)
