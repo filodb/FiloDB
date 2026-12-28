@@ -552,8 +552,7 @@ class RateOverDeltaChunkedFunctionL extends ChunkedLongRangeFunction {
   override def apply(endTimestamp: Long, sampleToEmit: TransientRow): Unit = ???
 }
 
-class RateOverDeltaChunkedFunctionH(var h: bv.MutableHistogram = bv.Histogram.empty)
-  extends TimeRangeFunction[TransientHistRow] {
+class RateOverDeltaChunkedFunctionH extends TimeRangeFunction[TransientHistRow] {
 
   private val hFunc = new SumOverTimeChunkedFunctionH
   // Guards against apply() being called more than once per window, which would divide the summed values again

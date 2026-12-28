@@ -716,18 +716,23 @@ class SumOverTimeChunkedFunctionL extends SumOverTimeChunkedFunction() with Chun
   }
 }
 
-class SumOverTimeChunkedFunctionH(var h: bv.MutableHistogram = bv.Histogram.empty)
-extends TimeRangeFunction[TransientHistRow] {
+class SumOverTimeChunkedFunctionH extends TimeRangeFunction[TransientHistRow] {
   // Storage owned by this function and reused across windows, so summing a window doesn't allocate in steady state.
-  // h is either the shared Histogram.empty (nothing summed yet in this window) or windowSum.
-  // The emitted histogram is therefore overwritten by the next window: consumers must use or copy it before
-  // advancing the iterator, which they already must do for the reused sampleToEmit row.
+  // It only holds the current window's sum while hasSum is true. The emitted histogram is therefore overwritten by
+  // the next window: consumers must use or copy it before advancing the iterator, which they already must do for the
+  // reused sampleToEmit row.
   private val windowSum = bv.MutableHistogram.reusable()
+  private var hasSum = false
   // Sum of the current chunk when a window spans chunks. It is then added to windowSum, so the floating point
   // summation order and monotonic correction at chunk boundaries stay the same as summing each chunk separately.
   private val chunkSum = bv.MutableHistogram.reusable()
 
-  override final def reset(): Unit = { h = bv.Histogram.empty }
+  /**
+   * The current window's sum: the shared, read-only Histogram.empty when nothing has been summed, else windowSum.
+   */
+  def h: bv.MutableHistogram = if (hasSum) windowSum else bv.Histogram.empty
+
+  override final def reset(): Unit = { hasSum = false }
   final def apply(endTimestamp: Long, sampleToEmit: TransientHistRow): Unit = {
     sampleToEmit.setValues(endTimestamp, h)
   }
@@ -740,12 +745,13 @@ extends TimeRangeFunction[TransientHistRow] {
                                                 reader: VectorDataReader,
                                                 startRowNum: Int,
                                                 endRowNum: Int): Unit = {
-    if (h.numBuckets == 0) {
+    // Start over if nothing was summed yet, or only histograms without buckets
+    if (!hasSum || windowSum.numBuckets == 0) {
       reader.asHistReader.sumInto(startRowNum, endRowNum, windowSum)
-      h = windowSum
+      hasSum = true
     } else {
       reader.asHistReader.sumInto(startRowNum, endRowNum, chunkSum)
-      h.add(chunkSum)
+      windowSum.add(chunkSum)
     }
   }
 }
