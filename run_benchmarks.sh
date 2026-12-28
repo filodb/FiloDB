@@ -8,6 +8,7 @@ sbt -Drust.optimize=true "jmh/jmh:run -rf json -i 2 -wi 2 -f 1 \
  -jvmArgsAppend -Dkamon.enabled=false \
  filodb.jmh.HistVectorBenchmark \
  filodb.jmh.Base2ExponentialHistogramQueryBenchmark \
+ filodb.jmh.CumulativeHistogramQueryBenchmark \
  filodb.jmh.QueryHiCardInMemoryBenchmark \
  filodb.jmh.QueryInMemoryBenchmark \
  filodb.jmh.QueryAndIngestBenchmark \
