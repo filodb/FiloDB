@@ -486,4 +486,94 @@ class HistogramVectorTest extends NativeVectorTest {
     incr5.add(correction2)
     reader.correctedValue(5, meta1) shouldEqual incr5
   }
+
+  it("correctedValueInto should reuse the target buffer and match correctedValue for every row") {
+    val appender2 = HistogramVector.appendingSect(memFactory, 1024)
+    incrHistBuckets.foreach { rawBuckets =>
+      BinaryHistogram.writeDelta(bucketScheme, rawBuckets.map(_.toLong), buffer)
+      appender2.addData(buffer) shouldEqual Ack
+    }
+    incrHistBuckets.foreach { rawBuckets =>
+      BinaryHistogram.writeDelta(bucketScheme, rawBuckets.map(_.toLong + 15L), buffer)
+      appender2.addData(buffer) shouldEqual Ack
+    }
+    val reader = appender2.reader.asInstanceOf[CounterHistogramReader]
+    val meta1 = HistogramCorrection(correction1, correction2.copy())
+
+    val into = LongHistogram.reusable()
+    var valuesArray: Array[Long] = null
+    for { meta <- Seq(NoCorrection, meta1)
+          n    <- 0 until incrHistBuckets.length * 2 } {
+      reader.correctedValueInto(n, meta, into)
+      into shouldEqual reader.correctedValue(n, meta)
+      // storage is allocated once for the bucket scheme and then reused
+      if (valuesArray == null) valuesArray = into.values else (into.values eq valuesArray) shouldEqual true
+    }
+  }
+
+  it("LongHistogram.setFrom should adopt a different bucket scheme and size") {
+    val h = LongHistogram.reusable()
+    val small = LongHistogram(CustomBuckets(Array(1.0, 2.0)), Array(3L, 4L))
+    h.setFrom(lastIncrHist)
+    h shouldEqual lastIncrHist
+    (h.values eq lastIncrHist.values) shouldEqual false
+    h.setFrom(small)
+    h shouldEqual small
+    h.setFrom(lastIncrHist)
+    h shouldEqual lastIncrHist
+  }
+
+  // The delta appenders encode into the thread local HistogramVector.encodingBuf. An appender used from several
+  // threads over its lifetime (for example when a shard's ingestion stream moves between threads) must encode into
+  // and copy from the buffer of the current thread. Keeping the buffer of the thread it was first used on stored
+  // deltas copied from a different, unrelated buffer, and raced with that thread encoding for other appenders.
+  // Only the SectDelta appender: there is no reader for the 2D delta format, which is not used for ingestion.
+  Seq("appendingSect" -> HistogramVector.appendingSect _).foreach {
+    case (name, newAppender) =>
+      it(s"$name should store correct histograms when appenders are used from other threads concurrently") {
+        val numHists = 200
+        val rounds = 20
+        def histValues(appenderNo: Int, i: Int): Array[Long] =
+          Array.tabulate(bucketScheme.numBuckets)(b => (appenderNo + 1) * 1000L * i + i * (b + 1) + b)
+
+        (0 until rounds).foreach { round =>
+          val appenders = Seq(newAppender(memFactory, 30000), newAppender(memFactory, 30000))
+          // First append on this thread: each appender's encoding sink is set up here
+          appenders.zipWithIndex.foreach { case (a, n) =>
+            BinaryHistogram.writeDelta(bucketScheme, histValues(n, 0), buffer)
+            a.addData(buffer) shouldEqual Ack
+          }
+          // Then append from two other threads at the same time
+          val start = new java.util.concurrent.CountDownLatch(1)
+          val threads = appenders.zipWithIndex.map { case (a, n) =>
+            val t = new Thread(() => {
+              val buf = new UnsafeBuffer(new Array[Byte](4096))
+              start.await()
+              (1 until numHists).foreach { i =>
+                BinaryHistogram.writeDelta(bucketScheme, histValues(n, i), buf)
+                a.addData(buf)
+              }
+            })
+            t.start()
+            t
+          }
+          start.countDown()
+          threads.foreach(_.join())
+
+          appenders.zipWithIndex.foreach { case (a, n) =>
+            val reader = a.reader.asInstanceOf[RowHistogramReader]
+            withClue(s"round $round appender $n: ") {
+              a.length shouldEqual numHists
+              (0 until numHists).foreach { i =>
+                val h = reader(i)
+                withClue(s"histogram $i: ") {
+                  (0 until h.numBuckets).map(h.bucketValue) shouldEqual histValues(n, i).map(_.toDouble).toSeq
+                }
+              }
+            }
+          }
+          appenders.foreach(_.dispose())
+        }
+      }
+  }
 }

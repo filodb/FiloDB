@@ -480,16 +480,16 @@ object RangeFunction {
     case None                                     => () => new LastSampleFunctionH()
     case Some(Last)                               => () => new LastSampleFunctionH()
     case Some(Rate) if schema.columns(1).isCumulative
-                                                  => () => RateFunctionH
+                                                  => () => new RateFunctionH
     case Some(Increase) if schema.columns(1).isCumulative
-                                                  => () => IncreaseFunctionH
+                                                  => () => new IncreaseFunctionH
     // Since cumulative is already handled previously, this is for delta temporality
     case Some(Rate)                               => () => new RateOverDeltaFunctionH()
     case Some(Increase)                           => () => new SumOverTimeFunctionH() // Sum of deltas over time
     case Some(Irate) if schema.columns(1).isCumulative
-                                                  => () => IRateFunctionH
+                                                  => () => new IRateFunctionH
 
-    case Some(Irate)                              => () => IRatePeriodicFunctionH
+    case Some(Irate)                              => () => new IRatePeriodicFunctionH
     case Some(LastSampleHistMaxMin) => require(schema.columns(2).name == "max" && schema.columns(3).name == "min")
       () => new LastSampleFunctionH(isMinMaxHistogram = true)
     case Some(SumAndMaxOverTime) => require(schema.columns(2).name == "max")

@@ -94,10 +94,16 @@ object RangeInstantFunctions {
     }
   }
 
+  /**
+   * Histogram version of instantValue.
+   * Writes the result into `into`, reusing its storage, and returns it; or returns the shared empty histogram when
+   * there is no result. The caller owns `into`, so the returned histogram is overwritten by the next call.
+   */
   def instantValueH(startTimestamp: Long,
                     endTimestamp: Long,
                     window: Window[TransientHistRow],
-                    isRate: Boolean): bv.HistogramWithBuckets = {
+                    isRate: Boolean,
+                    into: bv.MutableHistogram): bv.HistogramWithBuckets = {
     if (window.size < 2) {
       bv.HistogramWithBuckets.empty  // cannot calculate result without 2 samples
     } else {
@@ -110,8 +116,9 @@ object RangeInstantFunctions {
 
       // Check if histograms have compatible bucket schemes
       if (prevSample.buckets == lastSample.buckets && lastSample.numBuckets > 0) {
-        val resultBucketValues = new Array[Double](lastSample.numBuckets)
-        cforRange { 0 until resultBucketValues.size } { b =>
+        into.reshape(lastSample.buckets)
+        val resultBucketValues = into.values
+        cforRange { 0 until into.numBuckets } { b =>
           val lastValue = lastSample.bucketValue(b)
           val prevValue = prevSample.bucketValue(b)
           var bucketResult = lastValue - prevValue
@@ -131,7 +138,7 @@ object RangeInstantFunctions {
           }
           resultBucketValues(b) = bucketResult
         }
-        bv.MutableHistogram(lastSample.buckets, resultBucketValues)
+        into
       } else {
         // Return empty histogram for incompatible bucket schemes
         bv.HistogramWithBuckets.empty
@@ -182,7 +189,9 @@ object IRateFunction extends RangeFunction[TransientRow] {
   }
 }
 
-object IRateFunctionH extends RangeFunction[TransientHistRow] {
+class IRateFunctionH extends RangeFunction[TransientHistRow] {
+  // Reused across windows: the emitted histogram is valid until the iterator advances
+  private val rateHist = bv.MutableHistogram.reusable()
 
   override def needsCounterCorrection: Boolean = true
   def addedToWindow(row: TransientHistRow, window: Window[TransientHistRow]): Unit = {}
@@ -194,7 +203,7 @@ object IRateFunctionH extends RangeFunction[TransientHistRow] {
             sampleToEmit: TransientHistRow,
             queryConfig: QueryConfig): Unit = {
     val result = RangeInstantFunctions.instantValueH(startTimestamp,
-      endTimestamp, window, isRate = true)
+      endTimestamp, window, isRate = true, rateHist)
     sampleToEmit.setValues(endTimestamp, result)
   }
 }
@@ -245,9 +254,12 @@ object IRatePeriodicFunction extends RangeFunction[TransientRow] {
   }
 }
 
-object IRatePeriodicFunctionH extends RangeFunction[TransientHistRow] {
+class IRatePeriodicFunctionH extends RangeFunction[TransientHistRow] {
 
-  private var lastFunc = new LastSampleFunctionH()
+  private val lastFunc = new LastSampleFunctionH()
+  // Reused across windows: the emitted histogram is valid until the iterator advances.
+  // Never the same object as lastHist below, which belongs to a window row.
+  private val rateHist = bv.MutableHistogram.reusable()
   def addedToWindow(row: TransientHistRow, window: Window[TransientHistRow]): Unit = {}
   def removedFromWindow(row: TransientHistRow, window: Window[TransientHistRow]): Unit = {}
 
@@ -277,12 +289,12 @@ object IRatePeriodicFunctionH extends RangeFunction[TransientHistRow] {
     }
 
     // Calculate rate for each bucket
-    val rateArray = new Array[Double](lastHist.numBuckets)
-    cforRange { 0 until rateArray.size } { b =>
+    rateHist.reshape(lastHist.buckets)
+    val rateArray = rateHist.values
+    cforRange { 0 until rateHist.numBuckets } { b =>
       rateArray(b) = lastHist.bucketValue(b) / sampledInterval * 1000
     }
-    val result = bv.MutableHistogram(lastHist.buckets, rateArray)
-    sampleToEmit.setValues(endTimestamp, result)
+    sampleToEmit.setValues(endTimestamp, rateHist)
   }
 }
 
