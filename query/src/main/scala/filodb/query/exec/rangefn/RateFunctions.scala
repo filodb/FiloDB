@@ -33,13 +33,16 @@ object RateFunctions {
     }
 
   /**
-   * Histogram version of extrapolatedRate for TransientHistRow - returns HistogramWithBuckets
+   * Histogram version of extrapolatedRate for TransientHistRow.
+   * Writes the result into `into`, reusing its storage, and returns it; or returns the shared empty histogram when
+   * there is no result. The caller owns `into`, so the returned histogram is overwritten by the next call.
    */
   def extrapolatedRateH(startTimestamp: Long,
                         endTimestamp: Long,
                         window: Window[TransientHistRow],
                         isCounter: Boolean,
-                        isRate: Boolean): bv.HistogramWithBuckets =
+                        isRate: Boolean,
+                        into: bv.MutableHistogram): bv.HistogramWithBuckets =
     if (window.size < 2) {
       bv.HistogramWithBuckets.empty  // cannot calculate result without 2 samples
     } else {
@@ -51,14 +54,15 @@ object RateFunctions {
 
       // Check if histograms have compatible bucket schemes
       if (firstHist.buckets == lastHist.buckets && firstHist.numBuckets > 0) {
-        val rateArray = new Array[Double](firstHist.numBuckets)
-        cforRange { 0 until rateArray.size } { b =>
+        into.reshape(firstHist.buckets)
+        val rateArray = into.values
+        cforRange { 0 until into.numBuckets } { b =>
           rateArray(b) = extrapolatedRate(startTimestamp, endTimestamp, window.size,
                                         window.head.timestamp, firstHist.bucketValue(b),
                                         window.last.timestamp, lastHist.bucketValue(b),
                                         isCounter, isRate)
         }
-        bv.MutableHistogram(firstHist.buckets, rateArray)
+        into
       } else {
         // Return empty histogram for incompatible bucket schemes
         bv.HistogramWithBuckets.empty
@@ -144,7 +148,9 @@ object RateFunction extends RangeFunction[TransientRow] {
   }
 }
 
-object RateFunctionH extends RangeFunction[TransientHistRow] {
+class RateFunctionH extends RangeFunction[TransientHistRow] {
+  // Reused across windows: the emitted histogram is valid until the iterator advances
+  private val rateHist = bv.MutableHistogram.reusable()
 
   override def needsCounterCorrection: Boolean = true
   def addedToWindow(row: TransientHistRow, window: Window[TransientHistRow]): Unit = {}
@@ -156,7 +162,7 @@ object RateFunctionH extends RangeFunction[TransientHistRow] {
             sampleToEmit: TransientHistRow,
             queryConfig: QueryConfig): Unit = {
     val result = RateFunctions.extrapolatedRateH(startTimestamp,
-      endTimestamp, window, true, true)
+      endTimestamp, window, true, true, rateHist)
     sampleToEmit.setValues(endTimestamp, result) // TODO need to use a NA instead of NaN
   }
 }
@@ -194,6 +200,8 @@ class RateOverDeltaFunction extends RangeFunction[TransientRow] {
 
 class RateOverDeltaFunctionH extends RangeFunction[TransientHistRow] {
   private val sumOverTime = new SumOverTimeFunctionH
+  // Reused across windows: the emitted histogram is valid until the iterator advances
+  private val rateHist = bv.MutableHistogram.reusable()
   override def addedToWindow(row: TransientHistRow, window: Window[TransientHistRow]): Unit =
     sumOverTime.addedToWindow(row, window)
 
@@ -208,10 +216,18 @@ class RateOverDeltaFunctionH extends RangeFunction[TransientHistRow] {
     sampleToEmit.setValues(endTimestamp, rateHist)
   }
 
+  /**
+   * Returns this function's reusable rate histogram, overwritten by the next call.
+   */
   def computeRateHistogram(startTimestamp: BinaryVectorPtr, endTimestamp: BinaryVectorPtr): MutableHistogram = {
     val mh = sumOverTime.sum
     val timeDelta = (endTimestamp - startTimestamp) / 1000.0
-    MutableHistogram(mh.buckets, mh.values.map(_ / timeDelta))
+    rateHist.reshape(mh.buckets)
+    val values = rateHist.values
+    cforRange { 0 until rateHist.numBuckets } { b =>
+      values(b) = mh.values(b) / timeDelta
+    }
+    rateHist
   }
 }
 
@@ -326,17 +342,14 @@ class ChunkedDeltaFunction extends ChunkedRateFunctionBase {
  * It is O(nWindows * nChunks) which is usually << O(nSamples).
  */
 abstract class HistogramRateFunctionBase extends CounterChunkedRangeFunction[TransientHistRow] {
-  var numSamples = 0
-  var lowestTime = Long.MaxValue
-  var lowestValue: bv.HistogramWithBuckets = bv.HistogramWithBuckets.empty
-  var highestTime = 0L
-  var highestValue: bv.HistogramWithBuckets = bv.HistogramWithBuckets.empty
-
+  private var numSamples = 0
+  private var lowestTime = Long.MaxValue
+  private var highestTime = 0L
   // Storage owned by this function and reused across windows, so computing a window doesn't allocate in steady state.
-  // lowestValue / highestValue are either the shared HistogramWithBuckets.empty (not set yet in this window) or
-  // lowestBuf / highestBuf respectively. They must be separate buffers since both are read in apply().
-  private val lowestBuf = bv.LongHistogram.reusable()
-  private val highestBuf = bv.LongHistogram.reusable()
+  // They must be separate buffers since both are read in apply(). They are not cleared by reset(): they only hold
+  // this window's values once highestTime > lowestTime, since the first addTimeChunks of a window sets both.
+  private val lowestValue = bv.LongHistogram.reusable()
+  private val highestValue = bv.LongHistogram.reusable()
   // The emitted rate histogram is overwritten by the next window: consumers must use or copy it before advancing
   // the iterator, which they already must do for the reused sampleToEmit row.
   private val rateHist = bv.MutableHistogram.reusable()
@@ -347,9 +360,7 @@ abstract class HistogramRateFunctionBase extends CounterChunkedRangeFunction[Tra
   override def reset(): Unit = {
     numSamples = 0
     lowestTime = Long.MaxValue
-    lowestValue = bv.HistogramWithBuckets.empty
     highestTime = 0L
-    highestValue = bv.HistogramWithBuckets.empty
     super.reset()
   }
 
@@ -361,13 +372,11 @@ abstract class HistogramRateFunctionBase extends CounterChunkedRangeFunction[Tra
         numSamples += endRowNum - startRowNum + 1
         if (startTime < lowestTime) {
           lowestTime = startTime
-          histReader.correctedValueInto(startRowNum, correctionMeta, lowestBuf)
-          lowestValue = lowestBuf
+          histReader.correctedValueInto(startRowNum, correctionMeta, lowestValue)
         }
         if (endTime > highestTime) {
           highestTime = endTime
-          histReader.correctedValueInto(endRowNum, correctionMeta, highestBuf)
-          highestValue = highestBuf
+          histReader.correctedValueInto(endRowNum, correctionMeta, highestValue)
         }
       }
     case other: CounterVectorReader =>
@@ -595,7 +604,10 @@ class RateOverDeltaChunkedFunctionH(var h: bv.MutableHistogram = bv.Histogram.em
 
 // Histogram Range Functions using extrapolatedRate
 
-object IncreaseFunctionH extends RangeFunction[TransientHistRow] {
+class IncreaseFunctionH extends RangeFunction[TransientHistRow] {
+  // Reused across windows: the emitted histogram is valid until the iterator advances
+  private val increaseHist = bv.MutableHistogram.reusable()
+
   override def needsCounterCorrection: Boolean = true
   def addedToWindow(row: TransientHistRow, window: Window[TransientHistRow]): Unit = {}
   def removedFromWindow(row: TransientHistRow, window: Window[TransientHistRow]): Unit = {}
@@ -606,7 +618,7 @@ object IncreaseFunctionH extends RangeFunction[TransientHistRow] {
             sampleToEmit: TransientHistRow,
             queryConfig: QueryConfig): Unit = {
     val result = RateFunctions.extrapolatedRateH(startTimestamp,
-      endTimestamp, window, true, false)
+      endTimestamp, window, true, false, increaseHist)
     sampleToEmit.setValues(endTimestamp, result)
   }
 }

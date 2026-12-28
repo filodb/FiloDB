@@ -4,6 +4,7 @@ import java.lang.{Double => JLDouble}
 import java.util
 
 import debox.Buffer
+import spire.syntax.cfor._
 
 import filodb.core.metadata.Schema
 import filodb.core.query.{HistAvgAggTransientRow, MutableRowReader, QueryConfig, QueryUtils,
@@ -305,9 +306,8 @@ private case class MaxMinTracker(ordering: Ordering[Double]) {
   def headValue(): Option[(Long, Double)] = if (values.isEmpty) None else Some(values.peekFirst())
 }
 
-class SumAndMaxOverTimeFunctionHD(var sum: bv.MutableHistogram = bv.Histogram.empty)
-  extends RangeFunction[TransientHistRow] {
-    private val sumOverTimeFunction: SumOverTimeFunctionH = new SumOverTimeFunctionH(sum, 0)
+class SumAndMaxOverTimeFunctionHD extends RangeFunction[TransientHistRow] {
+    private val sumOverTimeFunction: SumOverTimeFunctionH = new SumOverTimeFunctionH
     // Scala 2.13 split Ordering.Double into TotalOrdering and IeeeOrdering; TotalOrdering
     // gives NaN a defined position (greater than all values), matching the 2.12 behavior.
     private val maxTracker: MaxMinTracker = MaxMinTracker(Ordering.Double.TotalOrdering)
@@ -340,8 +340,7 @@ class SumAndMaxOverTimeFunctionHD(var sum: bv.MutableHistogram = bv.Histogram.em
 }
 
 
-class RateAndMaxMinOverTimeFunctionHD(var sum: bv.MutableHistogram = bv.Histogram.empty)
-  extends RangeFunction[TransientHistRow] {
+class RateAndMaxMinOverTimeFunctionHD extends RangeFunction[TransientHistRow] {
   private val rateOverDeltaFunction: RateOverDeltaFunctionH = new RateOverDeltaFunctionH
   private val maxTracker: MaxMinTracker = MaxMinTracker(Ordering.Double.TotalOrdering)
   private val minTracker: MaxMinTracker = MaxMinTracker(Ordering.Double.TotalOrdering.reverse)
@@ -380,21 +379,31 @@ class RateAndMaxMinOverTimeFunctionHD(var sum: bv.MutableHistogram = bv.Histogra
   }
 }
 
-class SumOverTimeFunctionH(var sum: bv.MutableHistogram = bv.Histogram.empty, var count: Int = 0)
-  extends RangeFunction[TransientHistRow] {
+class SumOverTimeFunctionH extends RangeFunction[TransientHistRow] {
+  // Storage owned by this function and reused across windows, so summing doesn't allocate in steady state.
+  // It only holds the current window's sum while _count > 0. The emitted sum is updated in place by the next window:
+  // consumers must use or copy it before advancing the iterator, which they already must do for the reused
+  // sampleToEmit row.
+  private val ownedSum = bv.MutableHistogram.reusable()
+  // Number of non-empty histograms summed into ownedSum for the current window
+  private var _count = 0
+
+  def count: Int = _count
+
+  /**
+   * The current window's sum: the shared, read-only Histogram.empty when nothing has been summed, else ownedSum.
+   */
+  def sum: bv.MutableHistogram = if (_count == 0) bv.Histogram.empty else ownedSum
+
+  private def addToSum(histValue: bv.HistogramWithBuckets): Unit = {
+    // First histogram - copy it into our own storage, since window rows are recycled
+    if (_count == 0) ownedSum.setFrom(histValue) else ownedSum.add(histValue)
+    _count += 1
+  }
 
   override def addedToWindow(row: TransientHistRow, window: Window[TransientHistRow]): Unit = {
     val histValue = row.value
-
-    if (histValue.numBuckets > 0) {
-      sum match {
-        // First histogram - copy it to ensure we have our own mutable copy
-        case hist if hist.numBuckets == 0 => sum = bv.MutableHistogram(histValue)
-        // Add to existing sum
-        case hist: bv.MutableHistogram    => hist.add(histValue)
-      }
-      count += 1
-    }
+    if (histValue.numBuckets > 0) addToSum(histValue)
   }
 
   override def removedFromWindow(row: TransientHistRow, window: Window[TransientHistRow]): Unit = {
@@ -403,19 +412,12 @@ class SumOverTimeFunctionH(var sum: bv.MutableHistogram = bv.Histogram.empty, va
     if (histValue.numBuckets > 0) {
       // Since histogram subtraction is complex and not typically supported,
       // we recalculate the sum from scratch using all remaining items in the window
-      sum = bv.Histogram.empty
-      count = 0
+      _count = 0
 
       // Recalculate sum from all remaining items in window
-      for (i <- 0 until window.size) {
+      cforRange { 0 until window.size } { i =>
         val windowHist = window(i).value
-        if (windowHist.numBuckets > 0) {
-          sum match {
-            case hist if hist.numBuckets == 0 => sum = bv.MutableHistogram(windowHist)
-            case hist: bv.MutableHistogram    => hist.add(windowHist)
-          }
-          count += 1
-        }
+        if (windowHist.numBuckets > 0) addToSum(windowHist)
       }
     }
   }
@@ -428,6 +430,8 @@ class SumOverTimeFunctionH(var sum: bv.MutableHistogram = bv.Histogram.empty, va
 
 class AvgOverDeltaFunctionH extends RangeFunction[TransientHistRow] {
   private val sumOverTime = new SumOverTimeFunctionH
+  // Reused across windows: the emitted histogram is valid until the iterator advances
+  private val avgHist = bv.MutableHistogram.reusable()
   override def addedToWindow(row: TransientHistRow, window: Window[TransientHistRow]): Unit =
     sumOverTime.addedToWindow(row, window)
 
@@ -438,7 +442,13 @@ class AvgOverDeltaFunctionH extends RangeFunction[TransientHistRow] {
                      sampleToEmit: TransientHistRow,
                      queryConfig: QueryConfig): Unit = {
     val mh = sumOverTime.sum
-    sampleToEmit.setValues(endTimestamp, bv.MutableHistogram(mh.buckets, mh.values.map(_ / sumOverTime.count)))
+    val count = sumOverTime.count
+    avgHist.reshape(mh.buckets)
+    val values = avgHist.values
+    cforRange { 0 until avgHist.numBuckets } { b =>
+      values(b) = mh.values(b) / count
+    }
+    sampleToEmit.setValues(endTimestamp, avgHist)
   }
 }
 

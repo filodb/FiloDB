@@ -7,7 +7,7 @@ import filodb.core.metadata.Dataset
 import filodb.core.query.{TransientHistRow, TransientRow}
 import filodb.memory.format.{vectors => bv}
 import filodb.memory.format.vectors.{HistogramWithBuckets, LongHistogram, MutableHistogram}
-import filodb.query.exec.{ChunkedWindowIteratorD, ChunkedWindowIteratorH, QueueBasedWindow}
+import filodb.query.exec.{ChunkedWindowIteratorD, ChunkedWindowIteratorH, QueueBasedWindow, SlidingWindowIterator}
 import filodb.query.util.IndexedArrayQueue
 
 class RateFunctionsSpec extends RawDataWindowingSpec {
@@ -364,6 +364,83 @@ class RateFunctionsSpec extends RawDataWindowingSpec {
     }
   }
 
+  // Sliding window histogram functions reuse their output histogram across windows. These tests check that
+  // reuse does not leak state between windows, including when the bucket scheme changes.
+  private val slidingHistFuncs: Seq[(String, () => RangeFunction[TransientHistRow])] = Seq(
+    "rate"          -> (() => new RateFunctionH),
+    "increase"      -> (() => new IncreaseFunctionH),
+    "irate"         -> (() => new IRateFunctionH),
+    "irateperiodic" -> (() => new IRatePeriodicFunctionH),
+    "rateoverdelta" -> (() => new RateOverDeltaFunctionH),
+    "sumovertime"   -> (() => new SumOverTimeFunctionH),
+    "avgoverdelta"  -> (() => new AvgOverDeltaFunctionH))
+
+  // Increasing, non linear counter values so that rates differ between windows
+  private def histRows(startTs: Long, n: Int, buckets: bv.HistogramBuckets, offset: Int = 0): Seq[TransientHistRow] =
+    (0 until n).map { i =>
+      val k = i + offset + 1
+      new TransientHistRow(startTs + i * 10000L,
+                           bv.MutableHistogram(buckets, Array.tabulate(buckets.numBuckets)(b => k * k * (b + 1.0))))
+    }
+
+  private def snapshot(h: bv.Histogram): (Seq[Double], Seq[Double]) =
+    ((0 until h.numBuckets).map(h.bucketTop), (0 until h.numBuckets).map(h.bucketValue))
+
+  it("sliding window histogram functions should give the same result per window as a fresh function") {
+    import filodb.core.query.NoCloseCursor.NoCloseCursor
+    val rows = histRows(100000L, 20, bv.GeometricBuckets(2.0, 2.0, 8))
+    val (start, step, end, window) = (135000L, 10000L, 295000L, 35000L)
+    slidingHistFuncs.foreach { case (name, newFunc) =>
+      withClue(s"function $name: ") {
+        val it = new SlidingWindowIterator(new NoCloseCursor(rows.iterator), start, step, end, window, newFunc(),
+                                           queryConfig, false, new TransientHistRow())
+        // Read each emitted histogram before advancing: it is reused for the next window
+        val results = it.map(r => (r.getLong(0), snapshot(r.getHistogram(1)))).toList
+        results.size shouldEqual ((end - start) / step + 1)
+        results.map(_._2._2.head).distinct.size should be > 1   // windows really differ
+        results.foreach { case (ts, snap) =>
+          snap._1.size shouldEqual 8
+          val single = new SlidingWindowIterator(new NoCloseCursor(rows.iterator), ts, step, ts, window, newFunc(),
+                                                 queryConfig, false, new TransientHistRow())
+          withClue(s"window ending at $ts: ") { snapshot(single.next().getHistogram(1)) shouldEqual snap }
+        }
+      }
+    }
+  }
+
+  it("sliding window histogram functions should follow bucket scheme changes across windows") {
+    // Drives the window callbacks like SlidingWindowIterator: add the new rows, then remove the old ones, then apply
+    class WindowDriver(f: RangeFunction[TransientHistRow]) {
+      private val q = new IndexedArrayQueue[TransientHistRow]()
+      private val w = new QueueBasedWindow(q)
+      private val toEmit = new TransientHistRow
+      def slideTo(rows: Seq[TransientHistRow]): (Seq[Double], Seq[Double]) = {
+        rows.foreach { r => q.add(r); f.addedToWindow(r, w) }
+        while (w.size > rows.size) f.removedFromWindow(q.remove(), w)
+        f.apply(rows.head.timestamp - 5000L, rows.last.timestamp + 5000L, w, toEmit, queryConfig)
+        snapshot(toEmit.value)
+      }
+    }
+    val buckets8 = bv.GeometricBuckets(2.0, 2.0, 8)
+    // Not CustomBuckets: GeometricBuckets/CustomBuckets.similarForMath wrongly treat any mix of the two as similar
+    val buckets4 = bv.GeometricBuckets(1.0, 3.0, 4)
+    val windows = Seq(histRows(100000L, 4, buckets8),
+                      histRows(140000L, 4, buckets4, offset = 4),
+                      histRows(180000L, 4, buckets8, offset = 8))
+    slidingHistFuncs.foreach { case (name, newFunc) =>
+      withClue(s"function $name: ") {
+        val reused = new WindowDriver(newFunc())
+        windows.zipWithIndex.foreach { case (rows, i) =>
+          val snap = reused.slideTo(rows)
+          withClue(s"window $i: ") {
+            snap._1 shouldEqual snapshot(rows.head.value)._1   // the window's bucket scheme
+            snap shouldEqual new WindowDriver(newFunc()).slideTo(rows)
+          }
+        }
+      }
+    }
+  }
+
   it ("irate should work when start and end are outside window") {
     val startTs = 8071950L
     val endTs =   8163070L
@@ -588,7 +665,7 @@ class RateFunctionsSpec extends RawDataWindowingSpec {
     val endTs = 8103070L
     val toEmit = new TransientHistRow
     
-    RateFunctionH.apply(startTs, endTs, histWindow, toEmit, queryConfig)
+    new RateFunctionH().apply(startTs, endTs, histWindow, toEmit, queryConfig)
     
     val result = toEmit.value
     result.numBuckets shouldEqual 8
@@ -619,7 +696,7 @@ class RateFunctionsSpec extends RawDataWindowingSpec {
     val endTs = 8083070L
     val toEmit = new TransientHistRow
     
-    RateFunctionH.apply(startTs, endTs, histWindow, toEmit, queryConfig)
+    new RateFunctionH().apply(startTs, endTs, histWindow, toEmit, queryConfig)
     
     // Should return empty histogram for incompatible schemes
     toEmit.value shouldEqual bv.HistogramWithBuckets.empty
@@ -638,7 +715,7 @@ class RateFunctionsSpec extends RawDataWindowingSpec {
     val endTs = 8083070L
     val toEmit = new TransientHistRow
     
-    RateFunctionH.apply(startTs, endTs, histWindow, toEmit, queryConfig)
+    new RateFunctionH().apply(startTs, endTs, histWindow, toEmit, queryConfig)
     
     // Should return empty histogram when insufficient samples
     toEmit.value shouldEqual bv.HistogramWithBuckets.empty
@@ -752,7 +829,7 @@ class RateFunctionsSpec extends RawDataWindowingSpec {
     val endTs = 8103070L
     val toEmit = new TransientHistRow
     
-    IRateFunctionH.apply(startTs, endTs, histWindow, toEmit, queryConfig)
+    new IRateFunctionH().apply(startTs, endTs, histWindow, toEmit, queryConfig)
     
     val result = toEmit.value
     result.numBuckets shouldEqual 4
@@ -794,7 +871,7 @@ class RateFunctionsSpec extends RawDataWindowingSpec {
     val endTs = 8093070L
     val toEmit = new TransientHistRow
     
-    IRateFunctionH.apply(startTs, endTs, histWindow, toEmit, queryConfig)
+    new IRateFunctionH().apply(startTs, endTs, histWindow, toEmit, queryConfig)
     
     val result = toEmit.value
     result.numBuckets shouldEqual 4
@@ -824,7 +901,7 @@ class RateFunctionsSpec extends RawDataWindowingSpec {
     val endTs = 8083070L
     val toEmit = new TransientHistRow
     
-    IRateFunctionH.apply(startTs, endTs, histWindow, toEmit, queryConfig)
+    new IRateFunctionH().apply(startTs, endTs, histWindow, toEmit, queryConfig)
     
     // Should return empty histogram when insufficient samples
     toEmit.value shouldEqual bv.HistogramWithBuckets.empty
@@ -850,7 +927,7 @@ class RateFunctionsSpec extends RawDataWindowingSpec {
     val endTs = 8083070L
     val toEmit = new TransientHistRow
     
-    IRateFunctionH.apply(startTs, endTs, histWindow, toEmit, queryConfig)
+    new IRateFunctionH().apply(startTs, endTs, histWindow, toEmit, queryConfig)
     
     // Should return empty histogram for incompatible schemes
     toEmit.value shouldEqual bv.HistogramWithBuckets.empty
@@ -873,7 +950,7 @@ class RateFunctionsSpec extends RawDataWindowingSpec {
     val endTs = 8083070L
     val toEmit = new TransientHistRow
     
-    IRateFunctionH.apply(startTs, endTs, histWindow, toEmit, queryConfig)
+    new IRateFunctionH().apply(startTs, endTs, histWindow, toEmit, queryConfig)
     
     val result = toEmit.value
     result.numBuckets shouldEqual 3
@@ -897,7 +974,7 @@ class RateFunctionsSpec extends RawDataWindowingSpec {
     val endTs = 8083070L
     val toEmit = new TransientHistRow
     
-    IRatePeriodicFunctionH.apply(startTs, endTs, histWindow, toEmit, queryConfig)
+    new IRatePeriodicFunctionH().apply(startTs, endTs, histWindow, toEmit, queryConfig)
     
     val result = toEmit.value
     result.numBuckets shouldEqual 3
@@ -932,7 +1009,7 @@ class RateFunctionsSpec extends RawDataWindowingSpec {
     val endTs = 8093070L
     val toEmit = new TransientHistRow
     
-    IRatePeriodicFunctionH.apply(startTs, endTs, histWindow, toEmit, queryConfig)
+    new IRatePeriodicFunctionH().apply(startTs, endTs, histWindow, toEmit, queryConfig)
     
     val result = toEmit.value
     result.numBuckets shouldEqual 4
@@ -958,7 +1035,7 @@ class RateFunctionsSpec extends RawDataWindowingSpec {
     val endTs = 8083070L
     val toEmit = new TransientHistRow
     
-    IRatePeriodicFunctionH.apply(startTs, endTs, histWindow, toEmit, queryConfig)
+    new IRatePeriodicFunctionH().apply(startTs, endTs, histWindow, toEmit, queryConfig)
     
     // Should return empty histogram for empty window
     toEmit.value shouldEqual bv.HistogramWithBuckets.empty
@@ -981,7 +1058,7 @@ class RateFunctionsSpec extends RawDataWindowingSpec {
     val endTs = 8083070L
     val toEmit = new TransientHistRow
     
-    IRatePeriodicFunctionH.apply(startTs, endTs, histWindow, toEmit, queryConfig)
+    new IRatePeriodicFunctionH().apply(startTs, endTs, histWindow, toEmit, queryConfig)
     
     // Should return empty histogram for zero time interval
     toEmit.value shouldEqual bv.HistogramWithBuckets.empty
@@ -1000,7 +1077,7 @@ class RateFunctionsSpec extends RawDataWindowingSpec {
     val endTs = 8083070L
     val toEmit = new TransientHistRow
     
-    IRatePeriodicFunctionH.apply(startTs, endTs, histWindow, toEmit, queryConfig)
+    new IRatePeriodicFunctionH().apply(startTs, endTs, histWindow, toEmit, queryConfig)
     
     // Should return empty histogram for empty input histogram
     toEmit.value shouldEqual bv.HistogramWithBuckets.empty
