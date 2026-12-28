@@ -6,7 +6,7 @@ import filodb.core.memstore.{PagedReadablePartition, WriteBufferPool}
 import filodb.core.metadata.{Dataset, Schemas}
 import filodb.core.query.{CustomRangeVectorKey, RawDataRangeVector, ResultSchema, TransientRow}
 import filodb.core.store.{InMemoryChunkScan, RawPartData}
-import filodb.memory.format.vectors.{LongHistogram, MutableHistogram}
+import filodb.memory.format.vectors.{HistogramWithBuckets, LongHistogram, MutableHistogram}
 import filodb.memory.format.ZeroCopyUTF8String
 import filodb.query.exec.{ChunkedWindowIteratorD, ChunkedWindowIteratorH, QueueBasedWindow}
 import filodb.query.exec
@@ -139,6 +139,20 @@ class PeriodicRateFunctionsSpec extends RawDataWindowingSpec with ScalaFutures {
       answer.bucketTop(b) shouldEqual expected.bucketTop(b)
       answer.bucketValue(b) shouldEqual expected.bucketValue(b) +- errorOk
     }
+  }
+
+  it("should emit the shared empty histogram for DeltaHistogram rate windows without samples") {
+    val (_, rv) = MachineMetricsData.histogramRV(100000L, numSamples=10, pool=histBufferPool, ds=promHistDS)
+    val window = 61500L
+    // First window ends just past the 7th sample; the second one is after the last sample, so it sums nothing
+    val it = new ChunkedWindowIteratorH(rv, 161000L, 100000L, 261000L, window,
+                                        new RateOverDeltaChunkedFunctionH, querySession)
+    val first = it.next().getHistogram(1)
+    first.numBuckets shouldEqual MachineMetricsData.histBucketScheme.numBuckets
+    val second = it.next().getHistogram(1)
+    second.numBuckets shouldEqual 0
+    (second eq HistogramWithBuckets.empty) shouldEqual true
+    it.hasNext shouldEqual false
   }
 
   it ("irate over period-counters should work when start and end are outside window") {

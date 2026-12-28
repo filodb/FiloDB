@@ -573,8 +573,8 @@ class RateOverDeltaChunkedFunctionH extends TimeRangeFunction[TransientHistRow] 
     applied = true
     val summed = hFunc.h
     if (summed.numBuckets == 0) {
-      // Nothing summed in this window; summed may be the shared Histogram.empty, so never mutate or emit it
-      sampleToEmit.setValues(windowEnd, bv.MutableHistogram(summed.buckets, new Array[Double](0)))
+      // Nothing summed in this window: emit the shared read-only empty histogram, as the other rate functions do
+      sampleToEmit.setValues(windowEnd, bv.HistogramWithBuckets.empty)
     } else {
       // summed is hFunc's reusable window buffer: reset() detaches it and the next window's addChunks overwrites it,
       // so convert it to a rate in place and emit it instead of allocating a new histogram per window
