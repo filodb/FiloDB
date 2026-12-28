@@ -700,6 +700,10 @@ class ParserSpec extends AnyFunSpec with Matchers {
         "Aggregate(Stdvar,PeriodicSeries(RawSeries(IntervalSelector(1524855988000,1524855988000),List(ColumnFilter(__name__,Equals(http_requests_total))),List(),Some(300000),None,false),1524855988000,1000000,1524855988000,None,None),List(),None)",
       "histogram_avg(rate(http_requests_total[5m]))" ->
         "Aggregate(HistogramAvg,PeriodicSeriesWithWindowing(RawSeries(IntervalSelector(1524855988000,1524855988000),List(ColumnFilter(__name__,Equals(http_requests_total))),List(),Some(300000),None,false),1524855988000,1000000,1524855988000,300000,Rate,false,List(),None,None),List(),None)",
+      "histogram_sum(rate(http_requests_total[5m]))" ->
+        "Aggregate(Sum,PeriodicSeriesWithWindowing(RawSeries(IntervalSelector(1524855988000,1524855988000),List(ColumnFilter(__name__,Equals(http_requests_total))),List(sum),Some(300000),None,false),1524855988000,1000000,1524855988000,300000,Rate,false,List(),None,None),List(),None)",
+      "histogram_count(rate(http_requests_total[5m]))" ->
+        "Aggregate(Sum,PeriodicSeriesWithWindowing(RawSeries(IntervalSelector(1524855988000,1524855988000),List(ColumnFilter(__name__,Equals(http_requests_total))),List(count),Some(300000),None,false),1524855988000,1000000,1524855988000,300000,Rate,false,List(),None,None),List(),None)",
       "stddev(http_requests_total)" ->
         "Aggregate(Stddev,PeriodicSeries(RawSeries(IntervalSelector(1524855988000,1524855988000),List(ColumnFilter(__name__,Equals(http_requests_total))),List(),Some(300000),None,false),1524855988000,1000000,1524855988000,None,None),List(),None)",
       "group(http_requests_total)" ->
@@ -895,6 +899,68 @@ class ParserSpec extends AnyFunSpec with Matchers {
       info(s"Parsing with Antlr Parser: $q")
       val lp = Parser.queryToLogicalPlan(q, qts, step, Antlr)
       lp.toString shouldEqual (e)
+    }
+  }
+
+  it("should plan histogram_sum and histogram_count the same as sum of ::sum and ::count columns") {
+    val equivalentQueries = Seq(
+      """histogram_sum(rate(my_latency_seconds{_ws_="demo",_ns_="App-0"}[5m]))""" ->
+        """sum(rate(my_latency_seconds::sum{_ws_="demo",_ns_="App-0"}[5m]))""",
+      """histogram_count(rate(my_latency_seconds{_ws_="demo",_ns_="App-0"}[5m]))""" ->
+        """sum(rate(my_latency_seconds::count{_ws_="demo",_ns_="App-0"}[5m]))""",
+      // case insensitive, like other aggregation operators
+      """HISTOGRAM_SUM(rate(my_latency_seconds{job="api"}[5m]))""" ->
+        """sum(rate(my_latency_seconds::sum{job="api"}[5m]))""",
+      // metric name given as a __name__ label
+      """histogram_sum(rate({__name__="my_latency_seconds",job="api"}[5m]))""" ->
+        """sum(rate({__name__="my_latency_seconds::sum",job="api"}[5m]))""",
+      // grouping, both prefix and suffix forms
+      """histogram_sum by (job) (rate(my_latency_seconds{job="api"}[5m]))""" ->
+        """sum by (job) (rate(my_latency_seconds::sum{job="api"}[5m]))""",
+      """histogram_count(rate(my_latency_seconds{job="api"}[5m])) without (instance)""" ->
+        """sum(rate(my_latency_seconds::count{job="api"}[5m])) without (instance)""",
+      // increase, offset, case insensitive function name
+      """histogram_sum(increase(my_latency_seconds{job="api"}[5m] offset 1h))""" ->
+        """sum(increase(my_latency_seconds::sum{job="api"}[5m] offset 1h))""",
+      """histogram_count(INCREASE(my_latency_seconds{job="api"}[5m]))""" ->
+        """sum(INCREASE(my_latency_seconds::count{job="api"}[5m]))"""
+    )
+
+    val qts: Long = 1524855988L
+    val step = 1000
+    val rangeParams = TimeStepParams(1524855988L, 60, 1524859588L)
+    for { mode <- Seq(Antlr, Shadow)
+          (histQuery, expectedQuery) <- equivalentQueries } {
+      info(s"Parsing with $mode parser: $histQuery")
+      Parser.queryToLogicalPlan(histQuery, qts, step, mode) shouldEqual
+        Parser.queryToLogicalPlan(expectedQuery, qts, step, mode)
+      Parser.queryRangeToLogicalPlan(histQuery, rangeParams, mode) shouldEqual
+        Parser.queryRangeToLogicalPlan(expectedQuery, rangeParams, mode)
+    }
+  }
+
+  it("should reject invalid histogram_sum and histogram_count queries") {
+    val invalidQueries = Seq(
+      // the column is implied by the function, and cannot be specified explicitly
+      """histogram_sum(rate(my_latency_seconds::sum{job="api"}[5m]))""",
+      """histogram_count(rate(my_latency_seconds::sum{job="api"}[5m]))""",
+      // only a single vector parameter is allowed
+      """histogram_sum(2, rate(my_latency_seconds{job="api"}[5m]))""",
+      // only rate or increase over a range selector are allowed
+      """histogram_count(my_latency_seconds{job="api"})""",
+      """histogram_sum(irate(my_latency_seconds{job="api"}[5m]))""",
+      """histogram_sum(sum_over_time(my_latency_seconds{job="api"}[5m]))""",
+      """histogram_sum(rate(my_latency_seconds{job="api"}[5m]) * 2)""",
+      """histogram_sum(sum(rate(my_latency_seconds{job="api"}[5m])))""",
+      """histogram_sum(rate(my_latency_seconds{job="api"}[5m:1m]))""",
+      """histogram_sum(max_over_time(rate(my_latency_seconds{job="api"}[5m])[30m:1m]))"""
+    )
+    for { mode <- Seq(Antlr, Shadow)
+          query <- invalidQueries } {
+      info(s"Parsing with $mode parser: $query")
+      intercept[IllegalArgumentException] {
+        Parser.queryToLogicalPlan(query, 1524855988L, 1000, mode)
+      }
     }
   }
 

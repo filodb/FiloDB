@@ -185,6 +185,8 @@ AGGREGATION_OP
     | M A X
     | A V G
     | H I S T O G R A M '_' A V G
+    | H I S T O G R A M '_' S U M
+    | H I S T O G R A M '_' C O U N T
     | G R O U P
     | S T D D E V
     | S T D V A R
