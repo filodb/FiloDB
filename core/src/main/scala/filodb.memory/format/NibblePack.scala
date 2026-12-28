@@ -260,10 +260,11 @@ object NibblePack {
    * For more details, see the "2D Delta" section in [compression.md](doc/compression.md)
    *
    * @param lastHistDeltas last histogram deltas as they arrive "over the wire"
-   * @param outBuf the MutableDirectBuffer to write the compressed 2D delta histogram to
+   * @param outBuf the MutableDirectBuffer to write the compressed 2D delta histogram to. It can be changed between
+   *               histograms, for example to write into a thread local buffer of the current thread.
    * @param pos the initial write position for the outBuf
    */
-  final case class DeltaDiffPackSink(lastHistDeltas: Array[Long], outBuf: MutableDirectBuffer, pos: Int = 0)
+  final case class DeltaDiffPackSink(lastHistDeltas: Array[Long], var outBuf: MutableDirectBuffer, pos: Int = 0)
   extends Sink {
     // True if a packed value dropped
     var valueDropped: Boolean = false
@@ -301,7 +302,8 @@ object NibblePack {
    * This sink is initialized with the number of buckets and fed the FIRST histogram.  After that reset() is called.
    * If a new section is to be started or after first histogram then setOriginal() should be called.
    */
-  final class DeltaSectDiffPackSink(numBuckets: Int, outBuf: MutableDirectBuffer, pos: Int = 0)
+  // outBuf can be changed between histograms, for example to write into a thread local buffer of the current thread
+  final class DeltaSectDiffPackSink(numBuckets: Int, var outBuf: MutableDirectBuffer, pos: Int = 0)
   extends Sink {
     val originalDeltas = new Array[Long](numBuckets)
     val lastHistDeltas = new Array[Long](numBuckets)

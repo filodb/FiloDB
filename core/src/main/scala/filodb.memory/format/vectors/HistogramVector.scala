@@ -453,11 +453,15 @@ class Appendable2DDeltaHistVector(factory: MemFactory,
     // Must initialize sink correctly at beg once the actual # buckets are known
     // Also, we need to write repacked diff histogram to a temporary buffer, as appendBlob needs to know the size
     // before writing.
+    // encodingBuf is thread local and this appender may be used from different threads over time, so write into
+    // and copy from the buffer of the current thread.  Never keep it in the sink across calls.
+    val outBuf = encodingBuf
     if (repackSink == BinaryHistogram.empty2DSink)
-      repackSink = NibblePack.DeltaDiffPackSink(new Array[Long](h.numBuckets), encodingBuf)
+      repackSink = NibblePack.DeltaDiffPackSink(new Array[Long](h.numBuckets), outBuf)
 
     // Recompress hist based on delta from last hist, write to temp storage.  Note that no matter what
     // we HAVE to feed each incoming hist through the sink, to properly seed the last hist values.
+    repackSink.outBuf = outBuf
     repackSink.writePos = 0
     NibblePack.unpackToSink(h.valuesByteSlice, repackSink, h.numBuckets)
 
@@ -471,7 +475,7 @@ class Appendable2DDeltaHistVector(factory: MemFactory,
     } else {
       val repackedLen = repackSink.writePos
       repackSink.reset()
-      appendBlob(encodingBuf.byteArray, encodingBuf.addressOffset, repackedLen)
+      appendBlob(outBuf.byteArray, outBuf.addressOffset, repackedLen)
     }
   }
 
@@ -502,10 +506,14 @@ class AppendableSectDeltaHistVector(factory: MemFactory,
 
   override def appendHist(buf: DirectBuffer, h: BinHistogram, numItems: Int): AddResponse = {
     // Initial histogram: set up new sink with first=true flag / just init with # of buckets
+    // encodingBuf is thread local and this appender may be used from different threads over time, so write into
+    // and copy from the buffer of the current thread.  Never keep it in the sink across calls.
+    val outBuf = encodingBuf
     if (repackSink == BinaryHistogram.emptySectSink)
-      repackSink = new NibblePack.DeltaSectDiffPackSink(h.numBuckets, encodingBuf)
+      repackSink = new NibblePack.DeltaSectDiffPackSink(h.numBuckets, outBuf)
 
     // Recompress hist based on original delta.  Do this for ALL histograms so drop detection works correctly
+    repackSink.outBuf = outBuf
     repackSink.writePos = 0
     try {
       NibblePack.unpackToSink(h.valuesByteSlice, repackSink, h.numBuckets)
@@ -529,7 +537,7 @@ class AppendableSectDeltaHistVector(factory: MemFactory,
     } else {
       val repackedLen = repackSink.writePos
       repackSink.reset()
-      appendBlob(encodingBuf.byteArray, encodingBuf.addressOffset, repackedLen)
+      appendBlob(outBuf.byteArray, outBuf.addressOffset, repackedLen)
     }
   }
 
