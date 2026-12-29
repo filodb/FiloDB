@@ -12,6 +12,13 @@ import filodb.query._
  * }}}
  *
  * Also applies to increase instead of rate, and to by / without clauses that are the same on both sides.
+ *
+ * Note that we do not actually check whether the metric is a histogram to apply this optimization
+ *
+ * This type of query is usually not applicable for counters and gauges.
+ * Even if they were applied on counters or gauges for whatever scenario, and if the query pattern matches,
+ * the rewrite can happen anyway since the logic for average calculation remains the same irrespective of whether
+ * it is a histogram or not.
  */
 object HAvgLpOptimization {
 

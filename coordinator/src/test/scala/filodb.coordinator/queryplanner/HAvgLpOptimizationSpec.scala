@@ -8,7 +8,7 @@ import filodb.prometheus.ast.TimeStepParams
 import filodb.prometheus.parse.Parser
 import filodb.prometheus.parse.Parser.Antlr
 import filodb.query._
-import filodb.query.lpopt.{AggRuleProvider, LogicalPlanOptimizations}
+import filodb.query.lpopt.{AggRuleProvider, LogicalPlanOptimizationOptions}
 import filodb.query.util.{AggRule, ExcludeAggRule}
 
 class HAvgLpOptimizationSpec extends AnyFunSpec with Matchers {
@@ -26,14 +26,14 @@ class HAvgLpOptimizationSpec extends AnyFunSpec with Matchers {
     ExcludeAggRule("1", "agg1_1", Set("instance", "pod"), 10000000L, active = true, level = "1")
   )
 
-  private val histAvgOnly = LogicalPlanOptimizations(hAvg = true)
+  private val histAvgOnly = LogicalPlanOptimizationOptions(hAvg = true)
 
-  private def optimize(query: String, opts: LogicalPlanOptimizations): String = {
+  private def optimize(query: String, opts: LogicalPlanOptimizationOptions): String = {
     val lp = Parser.queryRangeToLogicalPlan(query, TimeStepParams(startSeconds, step, endSeconds), Antlr)
     LogicalPlanParser.convertToQuery(lp.optimize(opts))
   }
 
-  private def testOptimization(opts: LogicalPlanOptimizations, testCases: Seq[(String, String)]): Unit = {
+  private def testOptimization(opts: LogicalPlanOptimizationOptions, testCases: Seq[(String, String)]): Unit = {
     for { (query, expected) <- testCases } {
       withClue(s"query=$query") {
         optimize(query, opts) shouldEqual expected
@@ -42,7 +42,7 @@ class HAvgLpOptimizationSpec extends AnyFunSpec with Matchers {
   }
 
   // query is not changed, except for parens added around binary ops by LogicalPlanParser
-  private def testNoOptimization(opts: LogicalPlanOptimizations, queries: Seq[String]): Unit = {
+  private def testNoOptimization(opts: LogicalPlanOptimizationOptions, queries: Seq[String]): Unit = {
     for { query <- queries } {
       withClue(s"query=$query") {
         val lp = Parser.queryRangeToLogicalPlan(query, TimeStepParams(startSeconds, step, endSeconds), Antlr)
@@ -155,8 +155,8 @@ class HAvgLpOptimizationSpec extends AnyFunSpec with Matchers {
   it("should not optimize when the havg optimization is turned off") {
     val queries = Seq(
       """sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m])) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m]))""")
-    testNoOptimization(LogicalPlanOptimizations(), queries)
-    testNoOptimization(LogicalPlanOptimizations(aggRuleProvider = Some(newProvider(Nil))), queries)
+    testNoOptimization(LogicalPlanOptimizationOptions(), queries)
+    testNoOptimization(LogicalPlanOptimizationOptions(aggRuleProvider = Some(newProvider(Nil))), queries)
   }
 
   it("should optimize independently of the pre-agg optimization settings") {
@@ -172,7 +172,7 @@ class HAvgLpOptimizationSpec extends AnyFunSpec with Matchers {
   }
 
   it("should apply havg optimization after the pre-agg optimization") {
-    val opts = LogicalPlanOptimizations(aggRuleProvider = Some(newProvider(excludeRules)), hAvg = true)
+    val opts = LogicalPlanOptimizationOptions(aggRuleProvider = Some(newProvider(excludeRules)), hAvg = true)
     testOptimization(opts, Seq(
       """sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m])) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m]))"""
         -> """havg(rate(foo:::agg1_1{_ws_="demo",_ns_="App"}[300s]))""",

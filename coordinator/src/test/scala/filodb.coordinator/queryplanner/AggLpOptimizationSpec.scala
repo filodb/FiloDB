@@ -4,11 +4,10 @@ import filodb.core.query.ColumnFilter
 import filodb.prometheus.parse.Parser
 import filodb.prometheus.parse.Parser.Antlr
 import filodb.query.IntervalSelector
-import filodb.query.lpopt.AggRuleProvider
+import filodb.query.lpopt.{AggRuleProvider, LogicalPlanOptimizationOptions}
 import filodb.query.util.{AggRule, ExcludeAggRule, IncludeAggRule}
 import org.scalatest.funspec.AnyFunSpec
 import org.scalatest.matchers.should.Matchers
-
 import filodb.prometheus.ast.TimeStepParams
 
 class AggLpOptimizationSpec extends AnyFunSpec with Matchers {
@@ -290,21 +289,21 @@ class AggLpOptimizationSpec extends AnyFunSpec with Matchers {
   }
 
   private def testOptimization(rules: List[AggRule], testCases: Seq[(String, String)]): Unit = {
-    val arp = newProvider(rules)
+    val opts = LogicalPlanOptimizationOptions(Some(newProvider(rules)))
     for {(query, optimizedExpected) <- testCases} {
       println(s"Testing query $query")
       val lp = Parser.queryRangeToLogicalPlan(query, TimeStepParams(startSeconds, step, endSeconds), Antlr)
-      val optimized = lp.useHigherLevelAggregatedMetric(arp)
+      val optimized = lp.optimize(opts)
       LogicalPlanParser.convertToQuery(optimized) shouldEqual optimizedExpected
     }
   }
 
   private def testOptimizationInstant(rules: List[AggRule], testCases: Seq[(String, String)]): Unit = {
-    val arp = newProvider(rules)
+    val opts = LogicalPlanOptimizationOptions(Some(newProvider(rules)))
     for {(query, optimizedExpected) <- testCases} {
       println(s"Testing query $query")
       val lp = Parser.queryRangeToLogicalPlan(query, TimeStepParams(endSeconds, step, endSeconds), Antlr)
-      val optimized = lp.useHigherLevelAggregatedMetric(arp)
+      val optimized = lp.optimize(opts)
       LogicalPlanParser.convertToQuery(optimized) shouldEqual optimizedExpected
     }
   }
@@ -313,8 +312,8 @@ class AggLpOptimizationSpec extends AnyFunSpec with Matchers {
     val query = """sum(rate(foo{_ws_="demo",_ns_="localNs"}[300s]))"""
     val now = System.currentTimeMillis() / 1000
     val lp = Parser.queryToLogicalPlan(query, now, step, Antlr)
-    val arp = newProvider(excludeRules1)
-    val optimized = lp.useHigherLevelAggregatedMetric(arp)
+    val opts = LogicalPlanOptimizationOptions(Some(newProvider(excludeRules1)))
+    val optimized = lp.optimize(opts)
     LogicalPlanParser.convertToQuery(optimized) shouldEqual query
   }
 
@@ -337,10 +336,10 @@ class AggLpOptimizationSpec extends AnyFunSpec with Matchers {
         -> """no_optimize((sum(rate(foo{_ws_="demo",_ns_="localNs"}[300s])) by (container) + sum(rate(foo{_ws_="demo",_ns_="localNs"}[300s]))))""",
     )
 
-    val arp = newProvider(excludeRules1)
+    val opts = LogicalPlanOptimizationOptions(Some(newProvider(excludeRules1)))
     for { (query, optimizedExpected) <- testCases } {
       val lp = Parser.queryToLogicalPlan(query, endSeconds, step, Antlr)
-      val optimized = lp.useHigherLevelAggregatedMetric(arp)
+      val optimized = lp.optimize(opts)
       LogicalPlanParser.convertToQuery(optimized) shouldEqual optimizedExpected
     }
   }
@@ -352,10 +351,10 @@ class AggLpOptimizationSpec extends AnyFunSpec with Matchers {
         -> """sum(rate(foo{_ws_="demo",_ns_="localNs"}[300s])) by (container)""",
     )
 
-    val arp = newProvider(excludeRules1, enabled = false)
+    val opts = LogicalPlanOptimizationOptions(Some(newProvider(excludeRules1, enabled = false)))
     for { (query, optimizedExpected) <- testCases } {
       val lp = Parser.queryToLogicalPlan(query, endSeconds, step, Antlr)
-      val optimized = lp.useHigherLevelAggregatedMetric(arp)
+      val optimized = lp.optimize(opts)
       LogicalPlanParser.convertToQuery(optimized) shouldEqual optimizedExpected
     }
   }
@@ -366,10 +365,10 @@ class AggLpOptimizationSpec extends AnyFunSpec with Matchers {
         -> """optimize_with_agg(sum(rate(foo:::agg1_1{_ws_="demo",_ns_="localNs"}[300s])) by (container))""",
     )
 
-    val arp = newProvider(excludeRules1, enabled = false)
+    val opts = LogicalPlanOptimizationOptions(Some(newProvider(excludeRules1, enabled = false)))
     for { (query, optimizedExpected) <- testCases } {
       val lp = Parser.queryToLogicalPlan(query, endSeconds, step, Antlr)
-      val optimized = lp.useHigherLevelAggregatedMetric(arp)
+      val optimized = lp.optimize(opts)
       LogicalPlanParser.convertToQuery(optimized) shouldEqual optimizedExpected
     }
   }
@@ -377,8 +376,8 @@ class AggLpOptimizationSpec extends AnyFunSpec with Matchers {
   it("should not optimize when no rules are found") {
     val query = """sum(rate(foo{_ws_="demo",_ns_="localNs"}[300s]))"""
     val lp = Parser.queryToLogicalPlan(query, endSeconds, step, Antlr)
-    val arp = newProvider(Nil)
-    val optimized = lp.useHigherLevelAggregatedMetric(arp)
+    val opts = LogicalPlanOptimizationOptions(Some(newProvider(Nil)))
+    val optimized = lp.optimize(opts)
     LogicalPlanParser.convertToQuery(optimized) shouldEqual query
   }
 
