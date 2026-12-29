@@ -118,7 +118,7 @@ object LogicalPlanParser {
       lp.params.map(p => if (p.isInstanceOf[String]) {Quotes + p + Quotes} else p).mkString(Comma) + Comma
     }
 
-    val function = lp.operator.entryName // PromQL name of the operator, e.g. count_values, histogram_avg
+    val function = lp.operator.entryName // PromQL name of the operator, e.g. count_values, havg
     s"$function$OpeningRoundBracket$params$periodicSeriesQuery$ClosingRoundBracket$clauseString"
   }
 

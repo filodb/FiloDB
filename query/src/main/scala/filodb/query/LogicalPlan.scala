@@ -5,7 +5,7 @@ import filodb.core.metadata.Schemas
 import filodb.core.query.{ColumnFilter, RangeParams, RvRange}
 import filodb.core.query.Filter.Equals
 import filodb.query.MiscellaneousFunctionId.{NoOptimize, OptimizeWithAgg}
-import filodb.query.lpopt.{AggLpOptimization, AggRuleProvider, HistogramAvgLpOptimization, LogicalPlanOptimizations}
+import filodb.query.lpopt.{AggLpOptimization, AggRuleProvider, HAvgLpOptimization, LogicalPlanOptimizations}
 
 //scalastyle:off number.of.types
 //scalastyle:off file.size.limit
@@ -89,9 +89,9 @@ sealed trait LogicalPlan {
       arp.aggRuleOptimizationEnabled(planColumnFilters()) || hasOptimizeWithAgg(this)
     }
     // Each optimization is applied in its own pass over the plan tree, in this order:
-    // 1. pre-aggregated metric optimization  2. histogram_avg optimization (can apply on the pre-agg optimized plan)
+    // 1. pre-aggregated metric optimization  2. havg optimization (can apply on the pre-agg optimized plan)
     val preAggOptimized = optimizePass(LogicalPlanOptimizations(aggRuleProvider = aggRuleProviderOpt))
-    preAggOptimized.optimizePass(LogicalPlanOptimizations(histogramAvg = opts.histogramAvg))
+    preAggOptimized.optimizePass(LogicalPlanOptimizations(hAvg = opts.hAvg))
   }
 
   private def optimizePass(opts: LogicalPlanOptimizations): LogicalPlan = {
@@ -212,8 +212,8 @@ sealed trait PeriodicSeriesPlan extends LogicalPlan {
    * column filter with the higher level aggregation metric to reduce number of timeseries to be scanned and reduce
    * the query latency.
    *
-   * Histogram average (opts.histogramAvg is true): rewrites sum(rate(foo::sum[w])) / sum(rate(foo::count[w]))
-   * to histogram_avg(rate(foo[w])). See HistogramAvgLpOptimization.
+   * Histogram average (opts.hAvg is true): rewrites sum(rate(foo::sum[w])) / sum(rate(foo::count[w]))
+   * to havg(rate(foo[w])). See HAvgLpOptimization.
    *
    * Prefer LogicalPlan.optimize, which applies the gating checks and one optimization per pass.
    * @param opts the optimizations to apply
@@ -722,7 +722,7 @@ case class BinaryJoin(lhs: PeriodicSeriesPlan,
       // both lhs and rhs are optimized, or pre-agg optimization is not enabled
       this.copy(lhs = lhsOpt, rhs = rhsOpt)
     } else this
-    if (opts.histogramAvg) HistogramAvgLpOptimization.optimizeWithHistogramAvg(joinOpt).getOrElse(joinOpt)
+    if (opts.hAvg) HAvgLpOptimization.optimizeWithHAvg(joinOpt).getOrElse(joinOpt)
     else joinOpt
   }
 }

@@ -9,7 +9,7 @@ import filodb.core.memstore.PartLookupResult
 import filodb.core.metadata.{Column, Schema, Schemas}
 import filodb.core.query.{QueryContext, QuerySession, ResultSchema}
 import filodb.core.store._
-import filodb.query.AggregationOperator.HistogramAvg
+import filodb.query.AggregationOperator.HAvg
 import filodb.query.Query
 import filodb.query.Query.qLogger
 import filodb.query.exec.rangefn.RangeFunction
@@ -59,7 +59,7 @@ object SelectRawPartitionsExec extends {
    */
   def checkHAvgAggExists(transformers: Seq[RangeVectorTransformer]): Boolean =
     transformers.exists {
-      case avghAmr: AggregateMapReduce =>  avghAmr.aggrOp == HistogramAvg
+      case avghAmr: AggregateMapReduce =>  avghAmr.aggrOp == HAvg
       case _ =>                            false
     }
 

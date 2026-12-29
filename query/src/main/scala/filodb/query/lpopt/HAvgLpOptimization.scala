@@ -4,16 +4,16 @@ import filodb.core.metrics.FilodbMetrics
 import filodb.query._
 
 /**
- * Rewrites a division of the aggregated rates of the sum and count columns of a histogram into a histogram_avg
+ * Rewrites a division of the aggregated rates of the sum and count columns of a histogram into a havg
  * query, which reads both columns in a single pass:
  *
  * {{{
- *   sum(rate(foo::sum{tags}[5m])) / sum(rate(foo::count{tags}[5m]))  =>  histogram_avg(rate(foo{tags}[5m]))
+ *   sum(rate(foo::sum{tags}[5m])) / sum(rate(foo::count{tags}[5m]))  =>  havg(rate(foo{tags}[5m]))
  * }}}
  *
  * Also applies to increase instead of rate, and to by / without clauses that are the same on both sides.
  */
-object HistogramAvgLpOptimization {
+object HAvgLpOptimization {
 
   private val numHistAvgLpOptimized = FilodbMetrics.counter("num_hist_avg_lps_optimized")
 
@@ -22,9 +22,9 @@ object HistogramAvgLpOptimization {
   private val supportedRangeFunctions: Set[RangeFunctionId] = Set(RangeFunctionId.Rate, RangeFunctionId.Increase)
 
   /**
-   * @return Some(histogram_avg plan) if the join can be rewritten, None otherwise
+   * @return Some(havg plan) if the join can be rewritten, None otherwise
    */
-  def optimizeWithHistogramAvg(join: PeriodicSeriesPlan): Option[Aggregate] = join match {
+  def optimizeWithHAvg(join: PeriodicSeriesPlan): Option[Aggregate] = join match {
     case BinaryJoin(lhs: Aggregate, BinaryOperator.DIV, Cardinality.OneToOne, rhs: Aggregate, None, Nil, Nil)
       if isSumAggregate(lhs) && isSumAggregate(rhs) && sameClause(lhs.clauseOpt, rhs.clauseOpt) =>
       (lhs.vectors, rhs.vectors) match {
@@ -34,7 +34,7 @@ object HistogramAvgLpOptimization {
               if ls.columns == Seq(SumColumn) && rs.columns == Seq(CountColumn) &&
                  sameWindowing(lw, rw) && sameRawSeries(ls, rs) =>
               numHistAvgLpOptimized.increment()
-              Some(Aggregate(AggregationOperator.HistogramAvg,
+              Some(Aggregate(AggregationOperator.HAvg,
                              lw.copy(series = ls.copy(columns = Nil)), Nil, lhs.clauseOpt))
             case _ => None
           }

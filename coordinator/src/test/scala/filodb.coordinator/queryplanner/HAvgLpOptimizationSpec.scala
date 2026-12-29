@@ -11,7 +11,7 @@ import filodb.query._
 import filodb.query.lpopt.{AggRuleProvider, LogicalPlanOptimizations}
 import filodb.query.util.{AggRule, ExcludeAggRule}
 
-class HistogramAvgLpOptimizationSpec extends AnyFunSpec with Matchers {
+class HAvgLpOptimizationSpec extends AnyFunSpec with Matchers {
 
   private val endSeconds = 30000L
   private val startSeconds = 15000L
@@ -26,7 +26,7 @@ class HistogramAvgLpOptimizationSpec extends AnyFunSpec with Matchers {
     ExcludeAggRule("1", "agg1_1", Set("instance", "pod"), 10000000L, active = true, level = "1")
   )
 
-  private val histAvgOnly = LogicalPlanOptimizations(histogramAvg = true)
+  private val histAvgOnly = LogicalPlanOptimizations(hAvg = true)
 
   private def optimize(query: String, opts: LogicalPlanOptimizations): String = {
     val lp = Parser.queryRangeToLogicalPlan(query, TimeStepParams(startSeconds, step, endSeconds), Antlr)
@@ -51,57 +51,57 @@ class HistogramAvgLpOptimizationSpec extends AnyFunSpec with Matchers {
     }
   }
 
-  it("should produce a histogram_avg logical plan") {
+  it("should produce a havg logical plan") {
     val query = """sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m])) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m]))"""
     val lp = Parser.queryRangeToLogicalPlan(query, TimeStepParams(startSeconds, step, endSeconds), Antlr)
-    val expected = Parser.queryRangeToLogicalPlan("""histogram_avg(rate(foo{_ws_="demo",_ns_="App"}[5m]))""",
+    val expected = Parser.queryRangeToLogicalPlan("""havg(rate(foo{_ws_="demo",_ns_="App"}[5m]))""",
       TimeStepParams(startSeconds, step, endSeconds), Antlr)
     lp.optimize(histAvgOnly) shouldEqual expected
-    expected.asInstanceOf[Aggregate].operator shouldEqual AggregationOperator.HistogramAvg
+    expected.asInstanceOf[Aggregate].operator shouldEqual AggregationOperator.HAvg
   }
 
   it("should optimize rate and increase") {
     testOptimization(histAvgOnly, Seq(
       """sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m])) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m]))"""
-        -> """histogram_avg(rate(foo{_ws_="demo",_ns_="App"}[300s]))""",
+        -> """havg(rate(foo{_ws_="demo",_ns_="App"}[300s]))""",
       """sum(increase(foo::sum{_ws_="demo",_ns_="App"}[5m])) / sum(increase(foo::count{_ws_="demo",_ns_="App"}[5m]))"""
-        -> """histogram_avg(increase(foo{_ws_="demo",_ns_="App"}[300s]))""",
+        -> """havg(increase(foo{_ws_="demo",_ns_="App"}[300s]))""",
     ))
   }
 
   it("should optimize when by / without labels match on both sides") {
     testOptimization(histAvgOnly, Seq(
       """sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m])) by (a, b) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m])) by (a, b)"""
-        -> """histogram_avg(rate(foo{_ws_="demo",_ns_="App"}[300s])) by (a,b)""",
+        -> """havg(rate(foo{_ws_="demo",_ns_="App"}[300s])) by (a,b)""",
       // label order does not matter
       """sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m])) by (a, b) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m])) by (b, a)"""
-        -> """histogram_avg(rate(foo{_ws_="demo",_ns_="App"}[300s])) by (a,b)""",
+        -> """havg(rate(foo{_ws_="demo",_ns_="App"}[300s])) by (a,b)""",
       """sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m])) without (pod) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m])) without (pod)"""
-        -> """histogram_avg(rate(foo{_ws_="demo",_ns_="App"}[300s])) without (pod)""",
+        -> """havg(rate(foo{_ws_="demo",_ns_="App"}[300s])) without (pod)""",
     ))
   }
 
   it("should optimize when filters are in different order, with offset, and with aggregated metric names") {
     testOptimization(histAvgOnly, Seq(
       """sum(rate(foo::sum{_ws_="demo",_ns_="App",a=~"x.*"}[5m])) / sum(rate(foo::count{a=~"x.*",_ns_="App",_ws_="demo"}[5m]))"""
-        -> """histogram_avg(rate(foo{_ws_="demo",_ns_="App",a=~"x.*"}[300s]))""",
+        -> """havg(rate(foo{_ws_="demo",_ns_="App",a=~"x.*"}[300s]))""",
       """sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m] offset 1h)) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m] offset 1h))"""
-        -> """histogram_avg(rate(foo{_ws_="demo",_ns_="App"}[300s] offset 3600s))""",
+        -> """havg(rate(foo{_ws_="demo",_ns_="App"}[300s] offset 3600s))""",
       """sum(rate(foo:::agg1_1::sum{_ws_="demo",_ns_="App"}[5m])) / sum(rate(foo:::agg1_1::count{_ws_="demo",_ns_="App"}[5m]))"""
-        -> """histogram_avg(rate(foo:::agg1_1{_ws_="demo",_ns_="App"}[300s]))""",
+        -> """havg(rate(foo:::agg1_1{_ws_="demo",_ns_="App"}[300s]))""",
     ))
   }
 
   it("should optimize nested joins") {
     testOptimization(histAvgOnly, Seq(
       """sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m])) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m])) > 2"""
-        -> """(histogram_avg(rate(foo{_ws_="demo",_ns_="App"}[300s])) > 2.0)""",
+        -> """(havg(rate(foo{_ws_="demo",_ns_="App"}[300s])) > 2.0)""",
       """sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m])) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m])) + sum(rate(bar{_ws_="demo",_ns_="App"}[5m]))"""
-        -> """(histogram_avg(rate(foo{_ws_="demo",_ns_="App"}[300s])) + sum(rate(bar{_ws_="demo",_ns_="App"}[300s])))""",
+        -> """(havg(rate(foo{_ws_="demo",_ns_="App"}[300s])) + sum(rate(bar{_ws_="demo",_ns_="App"}[300s])))""",
       """abs(sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m])) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m])))"""
-        -> """abs(histogram_avg(rate(foo{_ws_="demo",_ns_="App"}[300s])))""",
+        -> """abs(havg(rate(foo{_ws_="demo",_ns_="App"}[300s])))""",
       """optimize_with_agg(sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m])) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m])))"""
-        -> """optimize_with_agg(histogram_avg(rate(foo{_ws_="demo",_ns_="App"}[300s])))""",
+        -> """optimize_with_agg(havg(rate(foo{_ws_="demo",_ns_="App"}[300s])))""",
     ))
   }
 
@@ -148,11 +148,11 @@ class HistogramAvgLpOptimizationSpec extends AnyFunSpec with Matchers {
     // only the subtree under no_optimize is not optimized
     testOptimization(histAvgOnly, Seq(
       """no_optimize(sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m])) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m]))) + sum(rate(bar::sum{_ws_="demo",_ns_="App"}[5m])) / sum(rate(bar::count{_ws_="demo",_ns_="App"}[5m]))"""
-        -> """(no_optimize((sum(rate(foo::sum{_ws_="demo",_ns_="App"}[300s])) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[300s])))) + histogram_avg(rate(bar{_ws_="demo",_ns_="App"}[300s])))""",
+        -> """(no_optimize((sum(rate(foo::sum{_ws_="demo",_ns_="App"}[300s])) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[300s])))) + havg(rate(bar{_ws_="demo",_ns_="App"}[300s])))""",
     ))
   }
 
-  it("should not optimize when the histogram_avg optimization is turned off") {
+  it("should not optimize when the havg optimization is turned off") {
     val queries = Seq(
       """sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m])) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m]))""")
     testNoOptimization(LogicalPlanOptimizations(), queries)
@@ -161,7 +161,7 @@ class HistogramAvgLpOptimizationSpec extends AnyFunSpec with Matchers {
 
   it("should optimize independently of the pre-agg optimization settings") {
     val query = """sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m])) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m]))"""
-    val expected = """histogram_avg(rate(foo{_ws_="demo",_ns_="App"}[300s]))"""
+    val expected = """havg(rate(foo{_ws_="demo",_ns_="App"}[300s]))"""
     // no provider
     optimize(query, histAvgOnly) shouldEqual expected
     // provider with optimization disabled
@@ -171,23 +171,23 @@ class HistogramAvgLpOptimizationSpec extends AnyFunSpec with Matchers {
     optimize(query, histAvgOnly.copy(aggRuleProvider = Some(newProvider(Nil)))) shouldEqual expected
   }
 
-  it("should apply histogram_avg optimization after the pre-agg optimization") {
-    val opts = LogicalPlanOptimizations(aggRuleProvider = Some(newProvider(excludeRules)), histogramAvg = true)
+  it("should apply havg optimization after the pre-agg optimization") {
+    val opts = LogicalPlanOptimizations(aggRuleProvider = Some(newProvider(excludeRules)), hAvg = true)
     testOptimization(opts, Seq(
       """sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m])) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m]))"""
-        -> """histogram_avg(rate(foo:::agg1_1{_ws_="demo",_ns_="App"}[300s]))""",
+        -> """havg(rate(foo:::agg1_1{_ws_="demo",_ns_="App"}[300s]))""",
       """sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m])) by (container) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m])) by (container)"""
-        -> """histogram_avg(rate(foo:::agg1_1{_ws_="demo",_ns_="App"}[300s])) by (container)""",
-      // pod is excluded by the rule, so pre-agg does not apply; histogram_avg still does
+        -> """havg(rate(foo:::agg1_1{_ws_="demo",_ns_="App"}[300s])) by (container)""",
+      // pod is excluded by the rule, so pre-agg does not apply; havg still does
       """sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m])) by (pod) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m])) by (pod)"""
-        -> """histogram_avg(rate(foo{_ws_="demo",_ns_="App"}[300s])) by (pod)""",
-      // pre-agg applies to the other side of an outer join that has a histogram_avg candidate
+        -> """havg(rate(foo{_ws_="demo",_ns_="App"}[300s])) by (pod)""",
+      // pre-agg applies to the other side of an outer join that has a havg candidate
       """sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m])) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m])) > sum(rate(bar{_ws_="demo",_ns_="App"}[5m]))"""
-        -> """(histogram_avg(rate(foo:::agg1_1{_ws_="demo",_ns_="App"}[300s])) > sum(rate(bar:::agg1_1{_ws_="demo",_ns_="App"}[300s])))""",
+        -> """(havg(rate(foo:::agg1_1{_ws_="demo",_ns_="App"}[300s])) > sum(rate(bar:::agg1_1{_ws_="demo",_ns_="App"}[300s])))""",
     ))
   }
 
-  it("useHigherLevelAggregatedMetric should not apply the histogram_avg optimization") {
+  it("useHigherLevelAggregatedMetric should not apply the havg optimization") {
     val query = """sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m])) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m]))"""
     val lp = Parser.queryRangeToLogicalPlan(query, TimeStepParams(startSeconds, step, endSeconds), Antlr)
     LogicalPlanParser.convertToQuery(lp.useHigherLevelAggregatedMetric(newProvider(excludeRules))) shouldEqual
