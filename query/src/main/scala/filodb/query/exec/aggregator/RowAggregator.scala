@@ -119,7 +119,7 @@ object RowAggregator {
 
   /**
    * Checks whether the given result schema has count and sum columns.
-   * This will be the case when querying "histogram_avg" on histograms.
+   * This will be the case when querying "havg" on histograms.
    */
   def isHistSumCount(schema: ResultSchema): Boolean = {
     schema.columns.length == 3 && (schema.columns(1).name == "sum" || schema.columns(1).name == "value") &&
@@ -136,7 +136,7 @@ object RowAggregator {
       case Max if valColType != ColumnType.HistogramColumn => MaxRowAggregator
       case Sum if valColType == ColumnType.DoubleColumn => SumRowAggregator
       case Sum if isHistMaxMin(valColType, schema) => HistMaxMinSumAggregator
-      case HistogramAvg if isHistSumCount(schema) => HistAvgRowAggregator
+      case HAvg if isHistSumCount(schema) => HistAvgRowAggregator
       case Sum if valColType == ColumnType.HistogramColumn => HistSumRowAggregator
       case Count if valColType == ColumnType.DoubleColumn => CountRowAggregator.double
       case Count if valColType == ColumnType.HistogramColumn => CountRowAggregator.hist

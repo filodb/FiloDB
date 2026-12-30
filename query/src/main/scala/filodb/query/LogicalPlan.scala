@@ -5,7 +5,7 @@ import filodb.core.metadata.Schemas
 import filodb.core.query.{ColumnFilter, RangeParams, RvRange}
 import filodb.core.query.Filter.Equals
 import filodb.query.MiscellaneousFunctionId.{NoOptimize, OptimizeWithAgg}
-import filodb.query.lpopt.{AggLpOptimization, AggRuleProvider}
+import filodb.query.lpopt.{AggLpOptimization, AggRuleProvider, HAvgLpOptimization, LogicalPlanOptimizationOptions}
 
 //scalastyle:off number.of.types
 //scalastyle:off file.size.limit
@@ -68,20 +68,42 @@ sealed trait LogicalPlan {
   }
 
   /**
-   * Optimize the logical plan by using the higher level aggregated metric if applicable
-   * @param params AggRule object - contains details of the higher level aggregation rule and metric
+   * Optimize the logical plan by using the higher level aggregated metric if applicable.
+   * Retained for backward compatibility: only the pre-aggregated metric optimization is enabled.
+   * @param aggRuleProvider provides the aggregation rules
    * @return Updated LogicalPlan if Applicable. Else return the same LogicalPlan
    */
-  def useHigherLevelAggregatedMetric(aggRuleProvider: AggRuleProvider): LogicalPlan = {
-    val filters = planColumnFilters()
-    val enabledForFilters = aggRuleProvider.aggRuleOptimizationEnabled(filters)
-    // invoke if aggRuleProvider.aggRuleOptimizationEnabled is true, or if the query has optimize_with_agg function
-    if (enabledForFilters || hasOptimizeWithAgg(this) && !enabledForFilters) {
-      // For now, only PeriodicSeriesPlan and RawSeriesLikePlan are optimized for higher level aggregation
+  @deprecated("Use new 'optimize(opts)' method")
+  def useHigherLevelAggregatedMetric(aggRuleProvider: AggRuleProvider): LogicalPlan =
+    optimize(LogicalPlanOptimizationOptions(aggRuleProvider = Some(aggRuleProvider)))
+
+  /**
+   * Applies the logical plan optimizations enabled in the given options.
+   * `no_optimize` function in the query disables all optimizations for its subtree.
+   * @param opts which optimizations to apply. See LogicalPlanOptimizations
+   * @return Updated LogicalPlan if any optimization applied. Else return the same LogicalPlan
+   */
+  def optimize(opts: LogicalPlanOptimizationOptions): LogicalPlan = {
+    // Pre-agg optimization is attempted only if aggRuleProvider is present, and either it is enabled for the
+    // query filters, or the query has optimize_with_agg function
+    val aggRuleProviderOpt = opts.aggRuleProvider.filter { arp =>
+      arp.aggRuleOptimizationEnabled(planColumnFilters()) || hasOptimizeWithAgg(this)
+    }
+    // havg optimization is attempted only if the gate is present and enabled. Shard key moves are checked
+    // later, for each division that matches the rewrite pattern.
+    val hAvgGateOpt = opts.hAvgGate.filter(_.hAvgEnabled)
+    // Each optimization is applied in its own pass over the plan tree, in this order:
+    // 1. pre-aggregated metric optimization  2. havg optimization (can apply on the pre-agg optimized plan)
+    val preAggOptimized = optimizePass(LogicalPlanOptimizationOptions(aggRuleProvider = aggRuleProviderOpt))
+    preAggOptimized.optimizePass(LogicalPlanOptimizationOptions(hAvgGate = hAvgGateOpt))
+  }
+
+  private def optimizePass(opts: LogicalPlanOptimizationOptions): LogicalPlan = {
+    if (opts.anyEnabled) {
+      // For now, only PeriodicSeriesPlan and RawSeriesLikePlan are optimized
       this match {
-        // We start with no parent plans from the root
-        case p: PeriodicSeriesPlan => p.useAggregatedMetricIfApplicable(aggRuleProvider)
-        case r: RawSeriesLikePlan => r.useAggregatedMetricIfApplicable(aggRuleProvider)
+        case p: PeriodicSeriesPlan => p.optimizeIfApplicable(opts)
+        case r: RawSeriesLikePlan => r.optimizeIfApplicable(opts)
         case _ => this
       }
     } else this
@@ -138,10 +160,11 @@ sealed trait RawSeriesLikePlan extends LogicalPlan {
   def updateRawSeriesForAggOptimize(newFilters: Seq[ColumnFilter], columns: Seq[String]): RawSeriesLikePlan
 
   /**
-   * Optimizes the plan to use aggregated metric where possible
-   * @return Updated logical plan if optimized for higher level aggregation. Else return the same logical plan
+   * Applies the optimizations enabled in opts to this plan where possible.
+   * Prefer LogicalPlan.optimize, which applies the gating checks and one optimization per pass.
+   * @return Updated logical plan if optimized. Else return the same logical plan
    */
-  def useAggregatedMetricIfApplicable(aggRuleProvider: AggRuleProvider): RawSeriesLikePlan
+  def optimizeIfApplicable(opts: LogicalPlanOptimizationOptions): RawSeriesLikePlan
 
   /**
    * @return Raw series column filters
@@ -186,14 +209,21 @@ sealed trait PeriodicSeriesPlan extends LogicalPlan {
   def replacePeriodicSeriesFilters(filters: Seq[ColumnFilter]): PeriodicSeriesPlan
 
   /**
-   * This function traverses down the logical plan tree to the raw series leaf level and check if the
-   * aggregation clauses and the column filters satisfies the constraints of the higher level aggregation rule. If so,
-   * we update the raw series metric column filter with the higher level aggregation metric to reduce number of
-   * timeseries to be scanned and reduce the query latency.
-   * @param aggRuleProvider can provide the aggregation rules
-   * @return Updated logical plan if optimized for higher level aggregation. Else return the same logical plan
+   * This function traverses down the logical plan tree and applies the optimizations enabled in opts:
+   *
+   * Pre-aggregated metric (opts.aggRuleProvider is defined): checks if the aggregation clauses and the column
+   * filters satisfy the constraints of the higher level aggregation rule. If so, we update the raw series metric
+   * column filter with the higher level aggregation metric to reduce number of timeseries to be scanned and reduce
+   * the query latency.
+   *
+   * Histogram average (opts.hAvgGate is defined): rewrites sum(rate(foo::sum[w])) / sum(rate(foo::count[w]))
+   * to havg(rate(foo[w])), unless the gate reports a shard key move. See HAvgLpOptimization.
+   *
+   * Prefer LogicalPlan.optimize, which applies the gating checks and one optimization per pass.
+   * @param opts the optimizations to apply
+   * @return Updated logical plan if optimized. Else return the same logical plan
    */
-  def useAggregatedMetricIfApplicable(aggRuleProvider: AggRuleProvider): PeriodicSeriesPlan
+  def optimizeIfApplicable(opts: LogicalPlanOptimizationOptions): PeriodicSeriesPlan
 }
 
 sealed trait MetadataQueryPlan extends LogicalPlan {
@@ -270,7 +300,7 @@ case class RawSeries(rangeSelector: RangeSelector,
     this.copy(filters = updatedFilters, columns = columns)
   }
 
-  def useAggregatedMetricIfApplicable(aggRuleProvider: AggRuleProvider): RawSeriesLikePlan = {
+  def optimizeIfApplicable(opts: LogicalPlanOptimizationOptions): RawSeriesLikePlan = {
     this // RawSeries queries are not optimized for higher level aggregation
   }
 
@@ -417,7 +447,7 @@ case class RawChunkMeta(rangeSelector: RangeSelector,
     this.copy(filters = kept ++ replacedInOrigOrder ++ added)
   }
 
-  override def useAggregatedMetricIfApplicable(aggRuleProvider: AggRuleProvider): PeriodicSeriesPlan = {
+  override def optimizeIfApplicable(opts: LogicalPlanOptimizationOptions): PeriodicSeriesPlan = {
     // RawChunkMeta queries are not optimized for higher level aggregation
     this
   }
@@ -445,8 +475,8 @@ case class PeriodicSeries(rawSeries: RawSeriesLikePlan,
   override def replacePeriodicSeriesFilters(filters: Seq[ColumnFilter]): PeriodicSeriesPlan = this.copy(rawSeries =
     rawSeries.replaceRawSeriesFilters(filters))
 
-  override def useAggregatedMetricIfApplicable(aggRuleProvider: AggRuleProvider): PeriodicSeriesPlan = {
-    this.copy(rawSeries = rawSeries.useAggregatedMetricIfApplicable(aggRuleProvider))
+  override def optimizeIfApplicable(opts: LogicalPlanOptimizationOptions): PeriodicSeriesPlan = {
+    this.copy(rawSeries = rawSeries.optimizeIfApplicable(opts))
   }
 }
 
@@ -511,9 +541,9 @@ case class SubqueryWithWindowing(
     this.copy(innerPeriodicSeries = updatedInnerPeriodicSeries, functionArgs = updatedFunctionArgs)
   }
 
-  override def useAggregatedMetricIfApplicable(aggRuleProvider: AggRuleProvider): PeriodicSeriesPlan = {
+  override def optimizeIfApplicable(opts: LogicalPlanOptimizationOptions): PeriodicSeriesPlan = {
     // recurse to the leaf level
-    this.copy(innerPeriodicSeries = innerPeriodicSeries.useAggregatedMetricIfApplicable(aggRuleProvider))
+    this.copy(innerPeriodicSeries = innerPeriodicSeries.optimizeIfApplicable(opts))
   }
 }
 
@@ -554,9 +584,9 @@ case class TopLevelSubquery(
     this.copy(innerPeriodicSeries = updatedInnerPeriodicSeries)
   }
 
-  override def useAggregatedMetricIfApplicable(aggRuleProvider: AggRuleProvider): PeriodicSeriesPlan = {
+  override def optimizeIfApplicable(opts: LogicalPlanOptimizationOptions): PeriodicSeriesPlan = {
     // recurse to the leaf level
-    this.copy(innerPeriodicSeries = innerPeriodicSeries.useAggregatedMetricIfApplicable(aggRuleProvider))
+    this.copy(innerPeriodicSeries = innerPeriodicSeries.optimizeIfApplicable(opts))
   }
 }
 
@@ -591,8 +621,8 @@ case class PeriodicSeriesWithWindowing(series: RawSeriesLikePlan,
     this.copy(series = series.replaceRawSeriesFilters(filters),
               functionArgs = functionArgs.map(_.replacePeriodicSeriesFilters(filters).asInstanceOf[FunctionArgsPlan]))
 
-  def useAggregatedMetricIfApplicable(aggRuleProvider: AggRuleProvider): PeriodicSeriesPlan = {
-    this.copy(series = series.useAggregatedMetricIfApplicable(aggRuleProvider))
+  def optimizeIfApplicable(opts: LogicalPlanOptimizationOptions): PeriodicSeriesPlan = {
+    this.copy(series = series.optimizeIfApplicable(opts))
   }
 
   def updateRawSeriesForAggOptimize(filters: Seq[ColumnFilter], col: Seq[String],
@@ -647,12 +677,12 @@ case class Aggregate(operator: AggregationOperator,
   override def replacePeriodicSeriesFilters(filters: Seq[ColumnFilter]): PeriodicSeriesPlan = this.copy(vectors =
     vectors.replacePeriodicSeriesFilters(filters))
 
-  def useAggregatedMetricIfApplicable(aggRuleProvider: AggRuleProvider): PeriodicSeriesPlan = {
-    AggLpOptimization.optimizeWithPreaggregatedDataset(this, aggRuleProvider) match {
+  def optimizeIfApplicable(opts: LogicalPlanOptimizationOptions): PeriodicSeriesPlan = {
+    opts.aggRuleProvider.flatMap(AggLpOptimization.optimizeWithPreaggregatedDataset(this, _)) match {
       case Some(aggPlan) => aggPlan
       case None =>  // the query at this level is not eligible for pre-aggregation optimization
                     // check if the child plan is eligible for pre-aggregation optimization
-                    this.copy(vectors = vectors.useAggregatedMetricIfApplicable(aggRuleProvider))
+                    this.copy(vectors = vectors.optimizeIfApplicable(opts))
     }
   }
 }
@@ -686,18 +716,21 @@ case class BinaryJoin(lhs: PeriodicSeriesPlan,
   override def replacePeriodicSeriesFilters(filters: Seq[ColumnFilter]): PeriodicSeriesPlan = this.copy(lhs =
     lhs.replacePeriodicSeriesFilters(filters), rhs = rhs.replacePeriodicSeriesFilters(filters))
 
-  override def useAggregatedMetricIfApplicable(aggRuleProvider: AggRuleProvider): PeriodicSeriesPlan = {
+  override def optimizeIfApplicable(opts: LogicalPlanOptimizationOptions): PeriodicSeriesPlan = {
     // Optimize lhs and rhs separately. If both are optimized, create a new BinaryJoin plan with optimized
     // We do this because raw and aggregated metrics could have different retention periods, if only one of them
     // is optimized, this could lead to inconsistent results that are not explainable easily to the user
-    val lhsOpt = lhs.useAggregatedMetricIfApplicable(aggRuleProvider)
-    val rhsOpt = rhs.useAggregatedMetricIfApplicable(aggRuleProvider)
-    if (lhsOpt != lhs && rhsOpt != rhs) // both lhs and rhs are optimized
-      this.copy(
-        lhs = lhsOpt,
-        rhs = rhsOpt
-      )
-    else this
+    val lhsOpt = lhs.optimizeIfApplicable(opts)
+    val rhsOpt = rhs.optimizeIfApplicable(opts)
+    val joinOpt = if (opts.aggRuleProvider.isEmpty || (lhsOpt != lhs && rhsOpt != rhs)) {
+      // both lhs and rhs are optimized, or pre-agg optimization is not enabled
+      this.copy(lhs = lhsOpt, rhs = rhsOpt)
+    } else this
+    // If we see the sum/count pattern, such as:
+    // sum(rate(foo::sum{tags}[5m])) / sum(rate(foo::count{tags}[5m])),
+    // We optimize by only using one scan of the data instead of two, converting the query into the following:
+    // havg(rate(foo{tags}[5m]))
+    opts.hAvgGate.flatMap(HAvgLpOptimization.optimizeWithHAvg(joinOpt, _)).getOrElse(joinOpt)
   }
 }
 
@@ -717,11 +750,11 @@ case class ScalarVectorBinaryOperation(operator: BinaryOperator,
     this.copy(vector = vector.replacePeriodicSeriesFilters(filters),
               scalarArg = scalarArg.replacePeriodicSeriesFilters(filters).asInstanceOf[ScalarPlan])
 
-  override def useAggregatedMetricIfApplicable(aggRuleProvider: AggRuleProvider): PeriodicSeriesPlan = {
+  override def optimizeIfApplicable(opts: LogicalPlanOptimizationOptions): PeriodicSeriesPlan = {
     // No special handling for ScalarVectorBinaryOperation. Just pass the call to vector and and scalar plan recursively
     this.copy(
-      vector = vector.useAggregatedMetricIfApplicable(aggRuleProvider),
-      scalarArg = scalarArg.useAggregatedMetricIfApplicable(aggRuleProvider).asInstanceOf[ScalarPlan])
+      vector = vector.optimizeIfApplicable(opts),
+      scalarArg = scalarArg.optimizeIfApplicable(opts).asInstanceOf[ScalarPlan])
   }
 }
 
@@ -742,11 +775,11 @@ case class ApplyInstantFunction(vectors: PeriodicSeriesPlan,
     vectors = vectors.replacePeriodicSeriesFilters(filters),
     functionArgs = functionArgs.map(_.replacePeriodicSeriesFilters(filters).asInstanceOf[FunctionArgsPlan]))
 
-  override def useAggregatedMetricIfApplicable(aggRuleProvider: AggRuleProvider): PeriodicSeriesPlan = {
+  override def optimizeIfApplicable(opts: LogicalPlanOptimizationOptions): PeriodicSeriesPlan = {
     // No special handling for ApplyInstantFunction. Just pass the call to vectors and functionArgs recursively
     this.copy(
-     vectors = vectors.useAggregatedMetricIfApplicable(aggRuleProvider),
-     functionArgs = functionArgs.map(_.useAggregatedMetricIfApplicable(aggRuleProvider).asInstanceOf[FunctionArgsPlan]))
+     vectors = vectors.optimizeIfApplicable(opts),
+     functionArgs = functionArgs.map(_.optimizeIfApplicable(opts).asInstanceOf[FunctionArgsPlan]))
   }
 }
 
@@ -766,7 +799,7 @@ case class ApplyInstantFunctionRaw(vectors: RawSeries,
   // Should not be called. ApplyInstantFunctionRaw is not optimized for higher level aggregation
   def updateRawSeriesForAggOptimize(newFilters: Seq[ColumnFilter], columns: Seq[String]): RawSeriesLikePlan = ???
 
-  override def useAggregatedMetricIfApplicable(aggRuleProvider: AggRuleProvider): RawSeriesLikePlan = {
+  override def optimizeIfApplicable(opts: LogicalPlanOptimizationOptions): RawSeriesLikePlan = {
     this // this plan is not optimized for higher level aggregation
   }
 
@@ -793,14 +826,17 @@ case class ApplyMiscellaneousFunction(vectors: PeriodicSeriesPlan,
   override def replacePeriodicSeriesFilters(filters: Seq[ColumnFilter]): PeriodicSeriesPlan = this.copy(vectors =
     vectors.replacePeriodicSeriesFilters(filters))
 
-  override def useAggregatedMetricIfApplicable(aggRuleProvider: AggRuleProvider): PeriodicSeriesPlan = {
-    val filters = planColumnFilters()
-    val enabledForFilters = aggRuleProvider.aggRuleOptimizationEnabled(filters)
-    if ( (function != NoOptimize && enabledForFilters) ||
-         (function == OptimizeWithAgg && !enabledForFilters) ) {
-      this.copy(vectors = vectors.useAggregatedMetricIfApplicable(aggRuleProvider))
-    } else
-      this
+  override def optimizeIfApplicable(opts: LogicalPlanOptimizationOptions): PeriodicSeriesPlan = {
+    if (function == NoOptimize) {
+      this // no_optimize disables all optimizations for its subtree
+    } else {
+      // Pre-agg optimization continues below only if enabled for the filters, or if this is optimize_with_agg
+      val childOpts = opts.copy(aggRuleProvider = opts.aggRuleProvider.filter { arp =>
+        arp.aggRuleOptimizationEnabled(planColumnFilters()) || function == OptimizeWithAgg
+      })
+      if (childOpts.anyEnabled) this.copy(vectors = vectors.optimizeIfApplicable(childOpts))
+      else this
+    }
   }
 }
 
@@ -816,8 +852,8 @@ case class ApplySortFunction(vectors: PeriodicSeriesPlan,
   override def replacePeriodicSeriesFilters(filters: Seq[ColumnFilter]): PeriodicSeriesPlan = this.copy(vectors =
     vectors.replacePeriodicSeriesFilters(filters))
 
-  override def useAggregatedMetricIfApplicable(aggRuleProvider: AggRuleProvider): PeriodicSeriesPlan = {
-    this.copy(vectors = vectors.useAggregatedMetricIfApplicable(aggRuleProvider))
+  override def optimizeIfApplicable(opts: LogicalPlanOptimizationOptions): PeriodicSeriesPlan = {
+    this.copy(vectors = vectors.optimizeIfApplicable(opts))
   }
 }
 
@@ -850,10 +886,10 @@ final case class ScalarVaryingDoublePlan(vectors: PeriodicSeriesPlan,
     vectors = vectors.replacePeriodicSeriesFilters(filters),
     functionArgs = functionArgs.map(_.replacePeriodicSeriesFilters(filters).asInstanceOf[FunctionArgsPlan]))
 
-  override def useAggregatedMetricIfApplicable(aggRuleProvider: AggRuleProvider): PeriodicSeriesPlan = {
+  override def optimizeIfApplicable(opts: LogicalPlanOptimizationOptions): PeriodicSeriesPlan = {
     this.copy(
-     vectors = vectors.useAggregatedMetricIfApplicable(aggRuleProvider),
-     functionArgs = functionArgs.map(_.useAggregatedMetricIfApplicable(aggRuleProvider).asInstanceOf[FunctionArgsPlan]))
+     vectors = vectors.optimizeIfApplicable(opts),
+     functionArgs = functionArgs.map(_.optimizeIfApplicable(opts).asInstanceOf[FunctionArgsPlan]))
   }
 }
 
@@ -869,7 +905,7 @@ final case class ScalarTimeBasedPlan(function: ScalarFunctionId, rangeParams: Ra
   override def replacePeriodicSeriesFilters(filters: Seq[ColumnFilter]): PeriodicSeriesPlan = this // No Filter
 
   // No optimization for the scalar plan without raw or periodic series
-  override def useAggregatedMetricIfApplicable(aggRuleProvider: AggRuleProvider): PeriodicSeriesPlan = this
+  override def optimizeIfApplicable(opts: LogicalPlanOptimizationOptions): PeriodicSeriesPlan = this
 }
 
 /**
@@ -886,7 +922,7 @@ final case class ScalarFixedDoublePlan(scalar: Double,
   override def replacePeriodicSeriesFilters(filters: Seq[ColumnFilter]): PeriodicSeriesPlan = this
 
   // No optimization for the scalar plan without raw or periodic series
-  override def useAggregatedMetricIfApplicable(aggRuleProvider: AggRuleProvider): PeriodicSeriesPlan = this
+  override def optimizeIfApplicable(opts: LogicalPlanOptimizationOptions): PeriodicSeriesPlan = this
 }
 
 //scalastyle:off number.of.types
@@ -903,9 +939,9 @@ final case class VectorPlan(scalars: ScalarPlan) extends PeriodicSeriesPlan with
   override def replacePeriodicSeriesFilters(filters: Seq[ColumnFilter]): PeriodicSeriesPlan = this.copy(scalars =
     scalars.replacePeriodicSeriesFilters(filters).asInstanceOf[ScalarPlan])
 
-  override def useAggregatedMetricIfApplicable(aggRuleProvider: AggRuleProvider): PeriodicSeriesPlan = {
+  override def optimizeIfApplicable(opts: LogicalPlanOptimizationOptions): PeriodicSeriesPlan = {
     this.copy(
-      scalars = scalars.useAggregatedMetricIfApplicable(aggRuleProvider).asInstanceOf[ScalarPlan])
+      scalars = scalars.optimizeIfApplicable(opts).asInstanceOf[ScalarPlan])
   }
 }
 
@@ -928,13 +964,13 @@ case class ScalarBinaryOperation(operator: BinaryOperator,
     this.copy(lhs = updatedLhs, rhs = updatedRhs)
   }
 
-  override def useAggregatedMetricIfApplicable(aggRuleProvider: AggRuleProvider): PeriodicSeriesPlan = {
+  override def optimizeIfApplicable(opts: LogicalPlanOptimizationOptions): PeriodicSeriesPlan = {
     val updatedLhs = if (lhs.isRight)
-      Right(lhs.toOption.get.useAggregatedMetricIfApplicable(aggRuleProvider).asInstanceOf[ScalarBinaryOperation])
+      Right(lhs.toOption.get.optimizeIfApplicable(opts).asInstanceOf[ScalarBinaryOperation])
     else Left(lhs.swap.toOption.get)
 
     val updatedRhs = if (rhs.isRight)
-      Right(rhs.toOption.get.useAggregatedMetricIfApplicable(aggRuleProvider).asInstanceOf[ScalarBinaryOperation])
+      Right(rhs.toOption.get.optimizeIfApplicable(opts).asInstanceOf[ScalarBinaryOperation])
     else Left(rhs.swap.toOption.get)
     this.copy(lhs = updatedLhs, rhs = updatedRhs)
   }
@@ -955,8 +991,8 @@ case class ApplyAbsentFunction(vectors: PeriodicSeriesPlan,
     this.copy(columnFilters = LogicalPlan.overrideColumnFilters(columnFilters, filters),
               vectors = vectors.replacePeriodicSeriesFilters(filters))
 
-  override def useAggregatedMetricIfApplicable(aggRuleProvider: AggRuleProvider): PeriodicSeriesPlan = {
-    this.copy(vectors = vectors.useAggregatedMetricIfApplicable(aggRuleProvider))
+  override def optimizeIfApplicable(opts: LogicalPlanOptimizationOptions): PeriodicSeriesPlan = {
+    this.copy(vectors = vectors.optimizeIfApplicable(opts))
   }
 }
 
@@ -975,8 +1011,8 @@ case class ApplyLimitFunction(vectors: PeriodicSeriesPlan,
     this.copy(columnFilters = LogicalPlan.overrideColumnFilters(columnFilters, filters),
               vectors = vectors.replacePeriodicSeriesFilters(filters))
 
-  override def useAggregatedMetricIfApplicable(aggRuleProvider: AggRuleProvider): PeriodicSeriesPlan = {
-    this.copy(vectors = vectors.useAggregatedMetricIfApplicable(aggRuleProvider))
+  override def optimizeIfApplicable(opts: LogicalPlanOptimizationOptions): PeriodicSeriesPlan = {
+    this.copy(vectors = vectors.optimizeIfApplicable(opts))
   }
 }
 

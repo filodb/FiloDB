@@ -145,7 +145,7 @@ class Base2ExponentialHistogramQueryBenchmark extends StrictLogging {
     LogicalPlan2Query(dataset.ref, plan, QueryContext(Some(new StaticSpreadProvider(SpreadChange(0, spread))), 20000))
   }
 
-  val histAvgQueryNew = """histogram_avg(rate(http_request_latency_delta{_ws_="demo", _ns_="App-0"}[5m]))"""
+  val histAvgQueryNew = """havg(rate(http_request_latency_delta{_ws_="demo", _ns_="App-0"}[5m]))"""
   val histAvgQueryOld = """sum(rate(http_request_latency_delta::sum{_ws_="demo", _ns_="App-0"}[5m])) /
       |sum(rate(http_request_latency_delta::count{_ws_="demo", _ns_="App-0"}[5m]))""".stripMargin
   val hAvgLPOld = LogicalPlan2Query(

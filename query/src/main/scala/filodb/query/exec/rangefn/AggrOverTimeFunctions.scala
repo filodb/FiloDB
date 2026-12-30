@@ -956,7 +956,7 @@ class DeltaRateAndMinMaxOverTimeFuncHD(maxColId: Int, minColId: Int)
 
 /**
  * Composite range function to calculate rate/increase for two columns that are cumulative counters.
- * Typically, it is activated when the "histogram_avg" function is invoked to be able to
+ * Typically, it is activated when the "havg" function is invoked to be able to
  * calculate the rate for both sum and count columns simultaneously.
  * @param sumFunc The range function to be used for the sum column
  * @param countFunc The range function to be used for the count column

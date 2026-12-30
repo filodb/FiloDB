@@ -6,7 +6,6 @@ import filodb.core.query.ColumnFilter
 import filodb.prometheus.ast.Vectors.PromMetricLabel
 import filodb.prometheus.ast.WindowConstants
 import filodb.query._
-import filodb.query.AggregationOperator.CountValues
 import filodb.query.InstantFunctionId.{ClampMax, ClampMin}
 import filodb.query.RangeFunctionId.{QuantileOverTime, Timestamp}
 
@@ -119,7 +118,7 @@ object LogicalPlanParser {
       lp.params.map(p => if (p.isInstanceOf[String]) {Quotes + p + Quotes} else p).mkString(Comma) + Comma
     }
 
-    val function = if (lp.operator.equals(CountValues)) "count_values" else lp.operator.toString.toLowerCase
+    val function = lp.operator.entryName // PromQL name of the operator, e.g. count_values, havg
     s"$function$OpeningRoundBracket$params$periodicSeriesQuery$ClosingRoundBracket$clauseString"
   }
 

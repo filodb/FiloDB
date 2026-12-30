@@ -180,7 +180,7 @@ class AggrOverRangeVectorsSpec extends RawDataWindowingSpec with ScalaFutures {
     compareIter(result10(0).rows().map(_.getDouble(1)), readyToAggr10.map { v => 1d }.iterator)
   }
 
-  it ("should optimize histogram average using the histogram_avg function ") {
+  it ("should optimize histogram average using the havg function ") {
 
     def tuple3ToRR(t3: (Long, Double, Double)) = new RowReader() {
       override def notNull(columnNo: Int): Boolean = ???
@@ -264,14 +264,14 @@ class AggrOverRangeVectorsSpec extends RawDataWindowingSpec with ScalaFutures {
     )
 
     val rvs = Seq(rv1, rv2, rv3)
-    // HistogramAvg
+    // HAvg
     val tscSchema = ResultSchema(Seq(
       ColumnInfo("timestamp", ColumnType.TimestampColumn),
       ColumnInfo("value", ColumnType.DoubleColumn),
       ColumnInfo("count", ColumnType.DoubleColumn)),
       1)
 
-    val agg4 = RowAggregator(AggregationOperator.HistogramAvg, Nil, tscSchema)
+    val agg4 = RowAggregator(AggregationOperator.HAvg, Nil, tscSchema)
     val resultObs4a = RangeVectorAggregator.mapReduce(
       agg4, false, Observable.fromIterable(rvs), noGrouping,  queryContext = qc, QueryWarnings()
     )
