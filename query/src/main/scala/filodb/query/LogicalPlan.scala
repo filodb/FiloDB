@@ -89,10 +89,13 @@ sealed trait LogicalPlan {
     val aggRuleProviderOpt = opts.aggRuleProvider.filter { arp =>
       arp.aggRuleOptimizationEnabled(planColumnFilters()) || hasOptimizeWithAgg(this)
     }
+    // havg optimization is attempted only if the gate is present and enabled. Shard key moves are checked
+    // later, for each division that matches the rewrite pattern.
+    val hAvgGateOpt = opts.hAvgGate.filter(_.hAvgEnabled)
     // Each optimization is applied in its own pass over the plan tree, in this order:
     // 1. pre-aggregated metric optimization  2. havg optimization (can apply on the pre-agg optimized plan)
     val preAggOptimized = optimizePass(LogicalPlanOptimizationOptions(aggRuleProvider = aggRuleProviderOpt))
-    preAggOptimized.optimizePass(LogicalPlanOptimizationOptions(hAvg = opts.hAvg))
+    preAggOptimized.optimizePass(LogicalPlanOptimizationOptions(hAvgGate = hAvgGateOpt))
   }
 
   private def optimizePass(opts: LogicalPlanOptimizationOptions): LogicalPlan = {
@@ -213,8 +216,8 @@ sealed trait PeriodicSeriesPlan extends LogicalPlan {
    * column filter with the higher level aggregation metric to reduce number of timeseries to be scanned and reduce
    * the query latency.
    *
-   * Histogram average (opts.hAvg is true): rewrites sum(rate(foo::sum[w])) / sum(rate(foo::count[w]))
-   * to havg(rate(foo[w])). See HAvgLpOptimization.
+   * Histogram average (opts.hAvgGate is defined): rewrites sum(rate(foo::sum[w])) / sum(rate(foo::count[w]))
+   * to havg(rate(foo[w])), unless the gate reports a shard key move. See HAvgLpOptimization.
    *
    * Prefer LogicalPlan.optimize, which applies the gating checks and one optimization per pass.
    * @param opts the optimizations to apply
@@ -727,8 +730,7 @@ case class BinaryJoin(lhs: PeriodicSeriesPlan,
     // sum(rate(foo::sum{tags}[5m])) / sum(rate(foo::count{tags}[5m])),
     // We optimize by only using one scan of the data instead of two, converting the query into the following:
     // havg(rate(foo{tags}[5m]))
-    if (opts.hAvg) HAvgLpOptimization.optimizeWithHAvg(joinOpt).getOrElse(joinOpt)
-    else joinOpt
+    opts.hAvgGate.flatMap(HAvgLpOptimization.optimizeWithHAvg(joinOpt, _)).getOrElse(joinOpt)
   }
 }
 

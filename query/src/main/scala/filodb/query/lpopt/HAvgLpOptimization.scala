@@ -29,9 +29,11 @@ object HAvgLpOptimization {
   private val supportedRangeFunctions: Set[RangeFunctionId] = Set(RangeFunctionId.Rate, RangeFunctionId.Increase)
 
   /**
+   * @param gate consulted after the join matches the rewrite pattern. The rewrite is skipped if the join
+   *             involves a shard key move. See HAvgOptimizationGate.
    * @return Some(havg plan) if the join can be rewritten, None otherwise
    */
-  def optimizeWithHAvg(join: PeriodicSeriesPlan): Option[Aggregate] = join match {
+  def optimizeWithHAvg(join: PeriodicSeriesPlan, gate: HAvgOptimizationGate): Option[Aggregate] = join match {
     case BinaryJoin(lhs: Aggregate, BinaryOperator.DIV, Cardinality.OneToOne, rhs: Aggregate, None, Nil, Nil)
       if isSumAggregate(lhs) && isSumAggregate(rhs) && sameClause(lhs.clauseOpt, rhs.clauseOpt) =>
       (lhs.vectors, rhs.vectors) match {
@@ -39,7 +41,7 @@ object HAvgLpOptimization {
           (lw.series, rw.series) match {
             case (ls: RawSeries, rs: RawSeries)
               if ls.columns == Seq(SumColumn) && rs.columns == Seq(CountColumn) &&
-                 sameWindowing(lw, rw) && sameRawSeries(ls, rs) =>
+                 sameWindowing(lw, rw) && sameRawSeries(ls, rs) && !gate.involvesShardKeyMove(join) =>
               numHistAvgLpOptimized.increment()
               Some(Aggregate(AggregationOperator.HAvg,
                              lw.copy(series = ls.copy(columns = Nil)), Nil, lhs.clauseOpt))

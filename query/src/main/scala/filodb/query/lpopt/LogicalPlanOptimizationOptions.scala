@@ -5,10 +5,11 @@ package filodb.query.lpopt
  *
  * @param aggRuleProvider if defined, use higher level pre-aggregated metrics where possible.
  *                        See AggLpOptimization.
- * @param hAvg if true, rewrite sum(rate(foo::sum[w])) / sum(rate(foo::count[w])) as
- *                     havg(rate(foo[w])). See HAvgLpOptimization.
+ * @param hAvgGate if defined and enabled, rewrite sum(rate(foo::sum[w])) / sum(rate(foo::count[w])) as
+ *                 havg(rate(foo[w])), except where the gate reports a shard key move.
+ *                 See HAvgLpOptimization and HAvgOptimizationGate.
  */
 final case class LogicalPlanOptimizationOptions(aggRuleProvider: Option[AggRuleProvider] = None,
-                                                hAvg: Boolean = false) {
-  def anyEnabled: Boolean = aggRuleProvider.isDefined || hAvg
+                                                hAvgGate: Option[HAvgOptimizationGate] = None) {
+  def anyEnabled: Boolean = aggRuleProvider.isDefined || hAvgGate.isDefined
 }

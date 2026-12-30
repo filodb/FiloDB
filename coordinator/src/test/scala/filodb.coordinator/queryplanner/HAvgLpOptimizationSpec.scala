@@ -8,7 +8,7 @@ import filodb.prometheus.ast.TimeStepParams
 import filodb.prometheus.parse.Parser
 import filodb.prometheus.parse.Parser.Antlr
 import filodb.query._
-import filodb.query.lpopt.{AggRuleProvider, LogicalPlanOptimizationOptions}
+import filodb.query.lpopt.{AggRuleProvider, HAvgOptimizationGate, LogicalPlanOptimizationOptions}
 import filodb.query.util.{AggRule, ExcludeAggRule}
 
 class HAvgLpOptimizationSpec extends AnyFunSpec with Matchers {
@@ -26,7 +26,14 @@ class HAvgLpOptimizationSpec extends AnyFunSpec with Matchers {
     ExcludeAggRule("1", "agg1_1", Set("instance", "pod"), 10000000L, active = true, level = "1")
   )
 
-  private val histAvgOnly = LogicalPlanOptimizationOptions(hAvg = true)
+  private def newGate(enabled: Boolean = true,
+                      shardKeyMove: LogicalPlan => Boolean = _ => false): HAvgOptimizationGate =
+    new HAvgOptimizationGate {
+      override def hAvgEnabled: Boolean = enabled
+      override def involvesShardKeyMove(plan: LogicalPlan): Boolean = shardKeyMove(plan)
+    }
+
+  private val histAvgOnly = LogicalPlanOptimizationOptions(hAvgGate = Some(newGate()))
 
   private def optimize(query: String, opts: LogicalPlanOptimizationOptions): String = {
     val lp = Parser.queryRangeToLogicalPlan(query, TimeStepParams(startSeconds, step, endSeconds), Antlr)
@@ -172,7 +179,7 @@ class HAvgLpOptimizationSpec extends AnyFunSpec with Matchers {
   }
 
   it("should apply havg optimization after the pre-agg optimization") {
-    val opts = LogicalPlanOptimizationOptions(aggRuleProvider = Some(newProvider(excludeRules)), hAvg = true)
+    val opts = LogicalPlanOptimizationOptions(aggRuleProvider = Some(newProvider(excludeRules)), hAvgGate = Some(newGate()))
     testOptimization(opts, Seq(
       """sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m])) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m]))"""
         -> """havg(rate(foo:::agg1_1{_ws_="demo",_ns_="App"}[300s]))""",
@@ -192,5 +199,37 @@ class HAvgLpOptimizationSpec extends AnyFunSpec with Matchers {
     val lp = Parser.queryRangeToLogicalPlan(query, TimeStepParams(startSeconds, step, endSeconds), Antlr)
     LogicalPlanParser.convertToQuery(lp.useHigherLevelAggregatedMetric(newProvider(excludeRules))) shouldEqual
       """(sum(rate(foo:::agg1_1::sum{_ws_="demo",_ns_="App"}[300s])) / sum(rate(foo:::agg1_1::count{_ws_="demo",_ns_="App"}[300s])))"""
+  }
+
+  it("should not optimize when the havg gate is disabled") {
+    var gateCalls = 0
+    val gate = newGate(enabled = false, shardKeyMove = { _ => gateCalls += 1; false })
+    testNoOptimization(LogicalPlanOptimizationOptions(hAvgGate = Some(gate)), Seq(
+      """sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m])) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m]))"""
+    ))
+    gateCalls shouldEqual 0
+  }
+
+  it("should not optimize a division that involves a shard key move") {
+    val moving = """sum(rate(foo::sum{_ws_="demo",_ns_="Moving"}[5m])) / sum(rate(foo::count{_ws_="demo",_ns_="Moving"}[5m]))"""
+    val stable = """sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m])) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m]))"""
+    val gate = newGate(shardKeyMove = _.planColumnFilters().exists(_.filter.valuesStrings.contains("Moving")))
+    val opts = LogicalPlanOptimizationOptions(hAvgGate = Some(gate))
+    testNoOptimization(opts, Seq(moving))
+    // only the division with the moving shard key is left unchanged
+    optimize(s"$stable > $moving", opts) shouldEqual
+      """(havg(rate(foo{_ws_="demo",_ns_="App"}[300s])) > (sum(rate(foo::sum{_ws_="demo",_ns_="Moving"}[300s])) / sum(rate(foo::count{_ws_="demo",_ns_="Moving"}[300s]))))"""
+  }
+
+  it("should consult the shard key move check only for divisions that match the havg pattern") {
+    val checked = scala.collection.mutable.ArrayBuffer[LogicalPlan]()
+    val gate = newGate(shardKeyMove = { p => checked += p; false })
+    optimize("""sum(rate(foo{_ws_="demo",_ns_="App"}[5m])) / sum(rate(bar{_ws_="demo",_ns_="App"}[5m]))""",
+      LogicalPlanOptimizationOptions(hAvgGate = Some(gate)))
+    checked shouldBe empty
+    optimize("""sum(rate(foo::sum{_ws_="demo",_ns_="App"}[5m])) / sum(rate(foo::count{_ws_="demo",_ns_="App"}[5m]))""",
+      LogicalPlanOptimizationOptions(hAvgGate = Some(gate)))
+    checked.size shouldEqual 1
+    checked.head shouldBe a[BinaryJoin]
   }
 }
